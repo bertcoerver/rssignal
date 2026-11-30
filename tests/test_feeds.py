@@ -35,36 +35,36 @@ def test_load_feeds_valid(tmp_path):
         tmp_path,
         {
             "feeds": [
-                {"name": "Blog"},
-                {"name": "Pod", "source": "Some Podcast"},
+                {"group_name": "Blog", "source": "Blog"},
+                {"group_name": "Pod", "source": "Some Podcast"},
             ]
         },
     )
 
     configs = load_feeds(path)
 
-    assert configs[0] == FeedConfig(name="Blog")
+    assert configs[0] == FeedConfig(source="Blog", name="Blog")
     assert configs[0].library_name == "Blog"
     assert configs[1] == FeedConfig(source="Some Podcast", name="Pod")
     assert configs[1].library_name == "Some Podcast"
 
 
 def test_load_feeds_url_is_refused_with_where_it_went(tmp_path):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F", "url": "https://a/rss"}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F", "url": "https://a/rss"}]})
     with pytest.raises(FeedError, match="fetchit.json"):
         load_feeds(path)
 
 
 @pytest.mark.parametrize("raw", [{"episodic": "daily"}, {"start": "2019-01-01"}])
 def test_load_feeds_pacing_is_refused_and_pointed_at_fetchit(tmp_path, raw):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F", **raw}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F", **raw}]})
     with pytest.raises(FeedError, match="max_per_day"):
         load_feeds(path)
 
 
 @pytest.mark.parametrize("key", ["since", "max_per_run", "quality", "keep_days"])
 def test_load_feeds_download_settings_belong_in_fetchit(tmp_path, key):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F", key: 1}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F", key: 1}]})
     with pytest.raises(FeedError, match="belongs on this feed in fetchit.json"):
         load_feeds(path)
 
@@ -73,7 +73,7 @@ def test_load_feeds_download_settings_belong_in_fetchit(tmp_path, key):
 def test_load_feeds_max_age_is_rejected_with_a_migration_hint(tmp_path, key):
     # The window is gone: how far a feed got now lives in its group description.
     path = _write_config(
-        tmp_path, {"feeds": [{"name": "F", key: 12}]}
+        tmp_path, {"feeds": [{"group_name": "F", "source": "F", key: 12}]}
     )
     with pytest.raises(FeedError) as excinfo:
         load_feeds(path)
@@ -90,7 +90,7 @@ def test_load_feeds_missing_file_raises():
 def test_load_feeds_type_is_rejected_with_a_migration_hint(tmp_path, value):
     # The kind of feed is no longer declared: it is read off each item's enclosure.
     path = _write_config(
-        tmp_path, {"feeds": [{"name": "F", "type": value}]}
+        tmp_path, {"feeds": [{"group_name": "F", "source": "F", "type": value}]}
     )
     with pytest.raises(FeedError) as excinfo:
         load_feeds(path)
@@ -98,14 +98,34 @@ def test_load_feeds_type_is_rejected_with_a_migration_hint(tmp_path, value):
     assert "link_preview" in str(excinfo.value)
 
 
-def test_load_feeds_missing_name_raises(tmp_path):
+def test_load_feeds_missing_group_name_raises(tmp_path):
     path = _write_config(tmp_path, {"feeds": [{"source": "F"}]})
-    with pytest.raises(FeedError, match="name"):
+    with pytest.raises(FeedError, match="group_name"):
         load_feeds(path)
 
 
+def test_load_feeds_missing_source_raises(tmp_path):
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F"}]})
+    with pytest.raises(FeedError, match="source"):
+        load_feeds(path)
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [
+        ({"name": "Blog"}, '{"group_name": "Blog", "source": "Blog"}'),
+        ({"name": "Pod", "source": "Some Podcast"}, '{"group_name": "Pod", "source": "Some Podcast"}'),
+    ],
+)
+def test_load_feeds_the_old_name_key_says_what_to_write(tmp_path, old, new):
+    path = _write_config(tmp_path, {"feeds": [old]})
+    with pytest.raises(FeedError) as excinfo:
+        load_feeds(path)
+    assert new in str(excinfo.value)
+
+
 def test_load_feeds_not_an_object_raises(tmp_path):
-    path = _write_config(tmp_path, [{"name": "F"}])
+    path = _write_config(tmp_path, [{"group_name": "F", "source": "F"}])
     with pytest.raises(FeedError):
         load_feeds(path)
 
@@ -303,7 +323,8 @@ def test_load_feeds_parses_message_template(tmp_path):
         {
             "feeds": [
                 {
-                    "name": "F",
+                    "group_name": "F",
+                    "source": "F",
                     "message_template": "{title} — {link}",
                 }
             ]
@@ -318,7 +339,8 @@ def test_load_feeds_parses_filters(tmp_path):
         {
             "feeds": [
                 {
-                    "name": "F",
+                    "group_name": "F",
+                    "source": "F",
                     "title_contains": ["one", "two"],
                     "description_excludes": "rerun",
                     "title_matches": r"^Ep \d+",
@@ -341,7 +363,8 @@ def test_load_feeds_parses_numeric_bounds(tmp_path):
         {
             "feeds": [
                 {
-                    "name": "F",
+                    "group_name": "F",
+                    "source": "F",
                     "duration_seconds_min": 420,
                     "duration_seconds_max": "30:00",
                 }
@@ -360,7 +383,7 @@ def test_load_feeds_parses_numeric_bounds(tmp_path):
 def test_load_feeds_bad_numeric_bound_raises(tmp_path, bound):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "duration_seconds_min": bound}]},
+        {"feeds": [{"group_name": "F", "source": "F", "duration_seconds_min": bound}]},
     )
     with pytest.raises(FeedError) as excinfo:
         load_feeds(path)
@@ -368,14 +391,14 @@ def test_load_feeds_bad_numeric_bound_raises(tmp_path, bound):
 
 
 def test_load_feeds_no_filters_is_empty_tuple(tmp_path):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F"}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F"}]})
     assert load_feeds(path)[0].filters == ()
 
 
 def test_load_feeds_unknown_key_raises(tmp_path):
     # A typo like title_contain must not be silently ignored.
     path = _write_config(
-        tmp_path, {"feeds": [{"name": "F", "title_contain": "x"}]}
+        tmp_path, {"feeds": [{"group_name": "F", "source": "F", "title_contain": "x"}]}
     )
     with pytest.raises(FeedError) as excinfo:
         load_feeds(path)
@@ -385,7 +408,7 @@ def test_load_feeds_unknown_key_raises(tmp_path):
 def test_load_feeds_bad_regex_raises(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "title_matches": "([unclosed"}]},
+        {"feeds": [{"group_name": "F", "source": "F", "title_matches": "([unclosed"}]},
     )
     with pytest.raises(FeedError):
         load_feeds(path)
@@ -394,7 +417,7 @@ def test_load_feeds_bad_regex_raises(tmp_path):
 def test_load_feeds_filter_value_must_be_string_or_list(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "title_contains": 42}]},
+        {"feeds": [{"group_name": "F", "source": "F", "title_contains": 42}]},
     )
     with pytest.raises(FeedError):
         load_feeds(path)
@@ -550,7 +573,8 @@ def test_load_feeds_parses_preview_keys(tmp_path):
         {
             "feeds": [
                 {
-                    "name": "F",
+                    "group_name": "F",
+                    "source": "F",
                     "link_preview": False,
                     "preview_url": "https://pod.example",
                     "preview_title": "🎧 {title}",
@@ -570,7 +594,7 @@ def test_load_feeds_parses_preview_keys(tmp_path):
 
 
 def test_load_feeds_preview_defaults_are_none(tmp_path):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F"}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F"}]})
 
     cfg = load_feeds(path)[0]
 
@@ -585,8 +609,8 @@ def test_load_feeds_refresh_image_defaults_to_on_and_can_be_turned_off(tmp_path)
         tmp_path,
         {
             "feeds": [
-                {"name": "F"},
-                {"name": "G", "refresh_image": False},
+                {"group_name": "F", "source": "F"},
+                {"group_name": "G", "source": "G", "refresh_image": False},
             ]
         },
     )
@@ -600,7 +624,7 @@ def test_load_feeds_refresh_image_defaults_to_on_and_can_be_turned_off(tmp_path)
 def test_load_feeds_refresh_image_must_be_boolean(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "refresh_image": "no"}]},
+        {"feeds": [{"group_name": "F", "source": "F", "refresh_image": "no"}]},
     )
     with pytest.raises(FeedError, match="refresh_image must be true or false"):
         load_feeds(path)
@@ -609,7 +633,7 @@ def test_load_feeds_refresh_image_must_be_boolean(tmp_path):
 def test_load_feeds_link_preview_must_be_boolean(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "link_preview": "yes"}]},
+        {"feeds": [{"group_name": "F", "source": "F", "link_preview": "yes"}]},
     )
     with pytest.raises(FeedError):
         load_feeds(path)
@@ -618,7 +642,7 @@ def test_load_feeds_link_preview_must_be_boolean(tmp_path):
 def test_load_feeds_unknown_preview_key_raises(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "preview_image": "x"}]},
+        {"feeds": [{"group_name": "F", "source": "F", "preview_image": "x"}]},
     )
     with pytest.raises(FeedError) as excinfo:
         load_feeds(path)
@@ -706,7 +730,8 @@ def test_load_feeds_parses_extract(tmp_path):
         {
             "feeds": [
                 {
-                    "name": "F",
+                    "group_name": "F",
+                    "source": "F",
                     "extract": {
                         "episode_id": {"from": "link", "pattern": r"/(\d+)/"}
                     },
@@ -723,7 +748,7 @@ def test_load_feeds_parses_extract(tmp_path):
 
 
 def test_load_feeds_extract_defaults_to_empty(tmp_path):
-    path = _write_config(tmp_path, {"feeds": [{"name": "F"}]})
+    path = _write_config(tmp_path, {"feeds": [{"group_name": "F", "source": "F"}]})
     assert load_feeds(path)[0].extract == ()
 
 
@@ -743,7 +768,7 @@ def test_load_feeds_rejects_a_malformed_extract(tmp_path, spec):
         tmp_path,
         {
             "feeds": [
-                {"name": "F", "extract": {"episode_id": spec}}
+                {"group_name": "F", "source": "F", "extract": {"episode_id": spec}}
             ]
         },
     )
@@ -755,7 +780,33 @@ def test_load_feeds_rejects_a_malformed_extract(tmp_path, spec):
 def test_load_feeds_extract_must_be_an_object(tmp_path):
     path = _write_config(
         tmp_path,
-        {"feeds": [{"name": "F", "extract": ["episode_id"]}]},
+        {"feeds": [{"group_name": "F", "source": "F", "extract": ["episode_id"]}]},
     )
     with pytest.raises(FeedError):
         load_feeds(path)
+
+
+def test_two_feeds_may_share_a_group_from_different_sources(tmp_path):
+    from rssignal.feeds import group_sources
+
+    path = tmp_path / "feeds.json"
+    path.write_text(json.dumps({"feeds": [
+        {"group_name": "Les Acanthes", "source": "Les Acanthes"},
+        {"group_name": "les acanthes", "source": "Cantine"},
+        {"group_name": "Other", "source": "Other"},
+    ]}))
+    feeds = load_feeds(str(path))
+    assert group_sources(feeds) == {
+        "les acanthes": ("Les Acanthes", "Cantine"),
+        "other": ("Other",),
+    }
+
+
+def test_the_same_source_twice_in_one_group_is_refused(tmp_path):
+    path = tmp_path / "feeds.json"
+    path.write_text(json.dumps({"feeds": [
+        {"group_name": "School", "source": "Cantine"},
+        {"group_name": "School", "source": "cantine"},
+    ]}))
+    with pytest.raises(FeedError, match="twice"):
+        load_feeds(str(path))

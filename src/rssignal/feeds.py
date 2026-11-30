@@ -55,7 +55,7 @@ WEEKDAYS = (
 
 # Config keys that are settings rather than filters.
 KNOWN_KEYS = (
-    "name",
+    "group_name",
     "source",
     "message_template",
     "extract",
@@ -140,13 +140,12 @@ class FieldExtract:
 class FeedConfig:
     """Configuration for a single feed, as read from ``feeds.json``.
 
-    ``name`` doubles as the name of the Signal group this feed sends to, so
-    :func:`load_feeds` requires it. It defaults to empty here only so that the
-    pure rendering helpers can be exercised without one.
-
-    ``source`` is the feed in the library this one sends from — its ``name`` in
-    fetchit's config. Left empty, it is ``name``: one name for the feed in
-    both places, which is the usual case. See :attr:`library_name`.
+    ``name`` is the Signal group this feed sends to — ``group_name`` in
+    feeds.json — and ``source`` the feed in the library it sends from, its
+    ``name`` in fetchit's config. :func:`load_feeds` requires both. They default
+    to empty here only so that the pure rendering helpers can be exercised
+    without them; a config built by hand with no ``source`` reads ``name``
+    (see :attr:`library_name`).
 
     ``refresh_image`` off leaves the group's picture as it is when pictures are
     refreshed (see :mod:`rssignal.artwork`).
@@ -251,9 +250,11 @@ def is_video_item(item: FeedItem) -> bool:
 def load_feeds(path: str = "feeds.json") -> list[FeedConfig]:
     """Read ``path`` and return the list of :class:`FeedConfig` it describes.
 
-    Expects ``{"feeds": [ {...}, ... ]}``. Each feed needs a ``name`` — the
-    Signal group the feed sends to — and reads the feed of the same name in the
-    library unless ``source`` names another. There is no recency setting: how
+    Expects ``{"feeds": [ {...}, ... ]}``. Each feed needs a ``group_name`` —
+    the Signal group it sends to — and a ``source``, the feed in the library it
+    sends from. Several feeds may share a ``group_name``, and so a group, as
+    long as each reads a different source. The old single ``name`` is refused
+    with a message saying what to write instead. There is no recency setting: how
     far a feed got is remembered in its group's description (see
     :mod:`rssignal.watermark`). Raises :class:`FeedError` on a missing file,
     invalid JSON, or a malformed entry.
@@ -275,9 +276,31 @@ def load_feeds(path: str = "feeds.json") -> list[FeedConfig]:
         )
 
     feeds: list[FeedConfig] = []
+    seen: dict[tuple[str, str], int] = {}
     for index, raw in enumerate(data["feeds"]):
-        feeds.append(_build_feed_config(raw, index))
+        cfg = _build_feed_config(raw, index)
+        key = (cfg.name.casefold(), cfg.library_name.casefold())
+        if key in seen:
+            raise FeedError(
+                f"feeds[{index}] sends {cfg.library_name!r} to {cfg.name!r}, and so "
+                f"does feeds[{seen[key]}]: every item would go out twice. Drop one."
+            )
+        seen[key] = index
+        feeds.append(cfg)
     return feeds
+
+
+def group_sources(feeds: list[FeedConfig]) -> dict[str, tuple[str, ...]]:
+    """The library feeds each group is sent from, by the group's name, folded.
+
+    Usually one per group. Feeds that share a ``name`` share a group, and each
+    then keeps its own watermark there (see :mod:`rssignal.watermark`).
+    """
+    out: dict[str, tuple[str, ...]] = {}
+    for cfg in feeds:
+        key = cfg.name.strip().casefold()
+        out[key] = out.get(key, ()) + (cfg.library_name,)
+    return out
 
 
 def _build_feed_config(raw: object, index: int) -> FeedConfig:
@@ -286,17 +309,27 @@ def _build_feed_config(raw: object, index: int) -> FeedConfig:
     if not isinstance(raw, dict):
         raise FeedError(f"{where} must be an object.")
 
-    name = raw.get("name")
+    if "name" in raw:
+        raise FeedError(
+            f"{where} still has a \"name\". It is two keys now, to say which is "
+            "which: \"group_name\", the Signal group the feed sends to, and "
+            "\"source\", the feed's name in fetchit.json. Where there was no "
+            f"\"source\" both are the old name: {{\"group_name\": {json.dumps(raw['name'], ensure_ascii=False)}, "
+            f"\"source\": {json.dumps(raw.get('source', raw['name']), ensure_ascii=False)}}}."
+        )
+
+    name = raw.get("group_name")
     if not isinstance(name, str) or not name.strip():
         raise FeedError(
-            f"{where} is missing a non-empty \"name\". The name is the Signal "
-            "group this feed sends to; rssignal creates it if it doesn't exist."
+            f"{where} is missing a non-empty \"group_name\": the Signal group "
+            "this feed sends to. rssignal creates it if it doesn't exist."
         )
 
     source = raw.get("source")
-    if source is not None and (not isinstance(source, str) or not source.strip()):
+    if not isinstance(source, str) or not source.strip():
         raise FeedError(
-            f"{where} source must be the name of a feed in fetchit's config."
+            f"{where} is missing a non-empty \"source\": the name of the feed "
+            "in fetchit.json to send from."
         )
 
     template = raw.get("message_template")
@@ -319,7 +352,7 @@ def _build_feed_config(raw: object, index: int) -> FeedConfig:
         previews[key] = value
 
     return FeedConfig(
-        source=source.strip() if isinstance(source, str) else "",
+        source=source.strip(),
         name=name.strip(),
         message_template=template,
         filters=_build_filters(raw, where),

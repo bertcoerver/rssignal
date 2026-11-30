@@ -111,7 +111,7 @@ def running(monkeypatch, tmp_path):
     monkeypatch.setattr(server, "list_groups", lambda: list(GROUPS))
     monkeypatch.setattr(server, "list_accounts", lambda: ["+31600000000"])
     config = tmp_path / "feeds.json"
-    config.write_text(json.dumps({"feeds": [{"name": "Laundry"}]}))
+    config.write_text(json.dumps({"feeds": [{"group_name": "Laundry", "source": "Laundry"}]}))
 
     def start(**kwargs):
         service = Service(str(config), **kwargs)

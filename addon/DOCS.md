@@ -105,8 +105,9 @@ repository under a different spelling — a trailing `/` or `.git` — it will b
 another one; it is the folder that ends in `_rssignal`.
 
 Use `feeds.example.json` from the repository as a starting point. A feed's
-`name` is its Signal group, and it sends from the feed of the same name in
-fetchit's `fetchit.json` unless `source` names another. Which feeds are read and
+`group_name` is its Signal group, and `source` is the feed in fetchit's
+`fetchit.json` it sends from — give both, even where they are the same. Several
+feeds may share a `group_name`. Which feeds are read and
 what is worth downloading is fetchit's config, not this one. You can edit it
 later with the File Editor add-on; the next run picks up the change, with no
 restart needed.
@@ -348,7 +349,7 @@ The body names the feeds, as fetchit.json calls them:
 ```
 
 A run starts if any of them is a feed rssignal sends from — matched on
-`source`, or `name` where there is no `source` — and the call is otherwise
+`source` — and the call is otherwise
 ignored. If a run is already going, one more follows it, since the one under
 way may have read the library before the new items landed. The schedule keeps
 working as before, as the safety net.

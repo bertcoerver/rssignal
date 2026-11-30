@@ -44,7 +44,8 @@ def refresh(
     a feed's first send, with its picture, and creating one here would be the
     stray empty group that rule exists to prevent. A feed with no artwork in
     the library leaves its group's picture alone rather than clearing it, and
-    so does a feed with ``refresh_image`` turned off.
+    so does a feed with ``refresh_image`` turned off. A group that several feeds
+    share takes the picture of the first of them, in feeds.json, that has one.
 
     ``force`` uploads every picture whether or not it is the one remembered as
     being there. For a group whose picture did not land, or does not show: what
@@ -55,14 +56,21 @@ def refresh(
     it is worth losing the others over.
     """
     changed = 0
+    pictured: set[str] = set()
     for cfg in feeds:
         label = cfg.name or cfg.library_name
         if not cfg.refresh_image:
             continue
         try:
             group = match_group(groups, cfg.name)
-            if group is None:
+            if group is None or group.id in pictured:
                 continue
+            if not feed_image(cfg):
+                continue
+            # The first feed with artwork pictures a group several feeds share.
+            # Letting each have a go would change the picture back and forth,
+            # in front of everyone, on every run.
+            pictured.add(group.id)
             changed += _refresh_one(cfg, group, label, dry_run=dry_run, force=force)
         except Exception as exc:
             print(f"[{label}] group image not refreshed: {exc}", file=sys.stderr)

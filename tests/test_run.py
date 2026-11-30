@@ -2020,7 +2020,7 @@ def test_an_invitation_that_never_arrived_is_withdrawn_and_made_again(monkeypatc
         SignalGroup(id="C=", name="Stranger", invited=frozenset({"+31699999999"})),
     ]
     config = tmp_path / "feeds.json"
-    config.write_text(__import__("json").dumps({"feeds": [{"name": g.name} for g in groups]}))
+    config.write_text(__import__("json").dumps({"feeds": [{"group_name": g.name, "source": g.name} for g in groups]}))
     monkeypatch.setattr(run, "receive", lambda: None)
     monkeypatch.setattr(run, "list_groups", lambda: list(groups))
     calls = []
@@ -2050,3 +2050,118 @@ def test_members_in_a_group_are_made_its_admins(monkeypatch, tmp_path):
 
     assert calls == [("A=", {"admins": ["+31611111111"]})]
     assert "made +31611111111 an admin of 1 group(s)" in (tmp_path / "log").read_text()
+
+
+# --- Several feeds in one group ---------------------------------------------
+
+T0 = datetime(2026, 11, 20, 8, 0, tzinfo=timezone.utc)
+
+
+def _at(title, hours):
+    return FeedItem(title=title, description="", published=T0 + timedelta(hours=hours))
+
+
+def _shared_group(description):
+    return SignalGroup(id="school=", name="School", description=description)
+
+
+def _marks_written(calls):
+    from rssignal.watermark import read_marks
+
+    return read_marks(calls["updated"][-1]["description"])
+
+
+def test_two_feeds_in_one_group_keep_a_watermark_each(monkeypatch):
+    # The blog's last post is older than the menu's last day: one marker for
+    # both would make the blog skip it, whichever came first in a run.
+    blog = FeedConfig(source="Blog", name="School")
+    menu = FeedConfig(source="Cantine", name="School")
+    group = _shared_group(
+        f"{format_watermark(T0, 'Blog')}\n{format_watermark(T0 + timedelta(hours=20), 'Cantine')}"
+    )
+    calls = _patch_feeds(
+        monkeypatch,
+        [menu, blog],
+        {"Blog": [_at("post", 2)], "Cantine": [_at("lundi", 20), _at("mardi", 44)]},
+        groups=[group],
+    )
+    sends = _capture_sends(monkeypatch)
+
+    assert run_feeds("feeds.json") == 2
+    assert [s["text"].splitlines()[0] for s in sends] == ["mardi", "post"]
+    assert _marks_written(calls) == {
+        "Cantine": T0 + timedelta(hours=44),
+        "Blog": T0 + timedelta(hours=2),
+    }
+
+
+def test_the_second_feed_of_a_group_sees_what_the_first_wrote(monkeypatch):
+    blog = FeedConfig(source="Blog", name="School")
+    menu = FeedConfig(source="Cantine", name="School")
+    group = _shared_group(
+        f"{format_watermark(T0, 'Blog')}\n{format_watermark(T0, 'Cantine')}"
+    )
+    calls = _patch_feeds(
+        monkeypatch,
+        [blog, menu],
+        {"Blog": [_at("post", 1)], "Cantine": [_at("lundi", 2)]},
+        groups=[group],
+    )
+    _capture_sends(monkeypatch)
+
+    run_feeds("feeds.json")
+
+    # Writing the menu's marker must not put the blog's back where it was.
+    assert _marks_written(calls) == {
+        "Blog": T0 + timedelta(hours=1),
+        "Cantine": T0 + timedelta(hours=2),
+    }
+
+
+def test_a_group_gaining_a_feed_carries_on_from_its_plain_watermark(monkeypatch):
+    blog = FeedConfig(source="Blog", name="School")
+    menu = FeedConfig(source="Cantine", name="School")
+    group = _shared_group(f"Our school.\n\n{format_watermark(T0)}")
+    calls = _patch_feeds(
+        monkeypatch,
+        [blog, menu],
+        {"Blog": [_at("old post", -5)], "Cantine": [_at("lundi", 3)]},
+        groups=[group],
+    )
+    sends = _capture_sends(monkeypatch)
+
+    assert run_feeds("feeds.json") == 1
+    assert [s["text"].splitlines()[0] for s in sends] == ["lundi"]
+    description = calls["updated"][-1]["description"]
+    assert description.startswith("Our school.\n\n")
+    assert _marks_written(calls) == {"Blog": T0, "Cantine": T0 + timedelta(hours=3)}
+
+
+def test_a_group_of_one_feed_keeps_its_plain_watermark(monkeypatch):
+    calls = _patch_feeds(
+        monkeypatch,
+        [FeedConfig(source="Blog", name="School")],
+        {"Blog": [_at("post", 1)]},
+        groups=[_shared_group(format_watermark(T0))],
+    )
+    _capture_sends(monkeypatch)
+
+    run_feeds("feeds.json")
+
+    assert calls["updated"][-1]["description"] == format_watermark(T0 + timedelta(hours=1))
+
+
+def test_members_are_added_once_to_a_group_two_feeds_share(monkeypatch):
+    blog = FeedConfig(source="Blog", name="School")
+    menu = FeedConfig(source="Cantine", name="School")
+    monkeypatch.setenv("RSSIGNAL_MEMBERS", "+31600000001")
+    monkeypatch.setattr(run, "get_members", lambda account="": ("+31600000001",))
+    updated = []
+    monkeypatch.setattr(run, "update_group", lambda gid, **kw: updated.append((gid, kw)))
+    resolver = run._GroupResolver()
+    monkeypatch.setattr(run, "receive", lambda: None)
+    monkeypatch.setattr(run, "list_groups", lambda: [_shared_group("")])
+
+    run._ensure_members([blog, menu], resolver)
+
+    assert updated == [("school=", {"members": ["+31600000001"]})]

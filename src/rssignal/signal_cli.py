@@ -28,7 +28,7 @@ from PIL import Image, UnidentifiedImageError
 
 from . import timing
 from .config import ConfigError, get_config, get_members
-from .watermark import compose_description, read_watermark, shorten
+from .watermark import compose_description, read_marks, shorten
 
 # Signal silently drops a group avatar that is too large: the upload is accepted,
 # signal-cli exits 0, and the group simply keeps no picture. 1400x1400 is dropped,
@@ -986,14 +986,14 @@ def create_group(
 def _clip(text: str, limit: int = GROUP_DESCRIPTION_MAX_CHARS) -> str:
     """Shorten ``text`` to ``limit`` characters, cutting on a word where possible.
 
-    A trailing rssignal watermark is never cut off, however long the blurb in
-    front of it: the marker is what the next run reads to know how far the feed
-    got, so losing it would silently resend items. The blurb is shortened
+    Trailing rssignal watermarks are never cut off, however long the blurb in
+    front of them: a marker is what the next run reads to know how far a feed
+    got, so losing one would silently resend items. The blurb is shortened
     instead. See :mod:`rssignal.watermark`.
     """
-    mark = read_watermark(text)
-    if mark is not None:
-        return compose_description(text, mark, limit=limit)
+    marks = read_marks(text)
+    if marks:
+        return compose_description(text, marks, limit=limit)
     return shorten(text, limit)
 
 

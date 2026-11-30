@@ -633,7 +633,7 @@ class Service:
             row["group"] = group.recipient if group else None
             if group_error:
                 row["group_error"] = group_error
-            mark = read_watermark(group.description) if group else None
+            mark = read_watermark(group.description, cfg.library_name) if group else None
             row["watermark"] = mark.isoformat(timespec="minutes") if mark else None
             try:
                 parsed = read_feed(cfg)

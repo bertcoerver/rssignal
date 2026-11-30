@@ -78,7 +78,7 @@ def read_feed(cfg: FeedConfig, root: str | None = None) -> ParsedFeed:
         raise SourceMissing(
             f"the library at {root} has nothing for {name!r} yet. If fetchit has "
             "run since this feed was added, check that a feed in fetchit.json "
-            f"is called {name!r}, or set \"source\" to the name it has there."
+            f"is called {name!r}, or set \"source\" here to the name it has there."
         )
 
     items: list[FeedItem] = []

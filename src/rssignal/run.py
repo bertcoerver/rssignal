@@ -53,7 +53,7 @@ import sys
 import threading
 import time
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Iterator
 
@@ -68,6 +68,7 @@ from .feeds import (
     apply_extracts,
     apply_filters,
     filter_since,
+    group_sources,
     is_audio_item,
     is_video_item,
     load_feeds,
@@ -93,6 +94,7 @@ from .signal_cli import (
     update_group,
 )
 from .watermark import (
+    advance,
     compose_description,
     read_watermark,
     strip_watermark,
@@ -183,6 +185,19 @@ class _GroupResolver:
     def groups(self) -> list[SignalGroup]:
         """Every group, including any this run created."""
         return self._listing()
+
+    def remember(self, group: SignalGroup, description: str) -> None:
+        """Note that ``group``'s description is now ``description``.
+
+        For the next feed that sends to the same group in this run: it reads
+        its watermark from the listing, which would otherwise still show the
+        description from before this one wrote to it.
+        """
+        with self._lock:
+            listing = self._groups or []
+            for index, known in enumerate(listing):
+                if known.id == group.id:
+                    listing[index] = replace(known, description=description)
 
     def resolve(self, cfg: FeedConfig, parsed: ParsedFeed) -> SignalGroup:
         """Return the group called ``cfg.name``, creating it if it doesn't exist.
@@ -330,7 +345,9 @@ def _ensure_members(feeds: list[FeedConfig], resolver: _GroupResolver) -> None:
         members = get_members(os.environ.get("RSSIGNAL_ACCOUNT", "").strip())
         if not members:
             return
-        groups = [g for g in (resolver.find(cfg.name) for cfg in feeds if cfg.name) if g is not None]
+        groups = list({
+            g.id: g for g in (resolver.find(cfg.name) for cfg in feeds if cfg.name) if g is not None
+        }.values())
     except Exception as exc:  # a run is not given up on for this
         log_line(f"members: could not check the groups: {exc}")
         return
@@ -405,8 +422,13 @@ def reinvite_members(config_path: str = "feeds.json") -> int:
         with signal_daemon():
             resolver = _GroupResolver()
             members = get_members(os.environ.get("RSSIGNAL_ACCOUNT", "").strip())
+            done: set[str] = set()
             for cfg in feeds:
                 group = resolver.find(cfg.name) if cfg.name else None
+                if group is not None and group.id in done:
+                    continue  # another feed sends here too
+                if group is not None:
+                    done.add(group.id)
                 waiting = [m for m in members if group and m in group.invited and m not in group.members]
                 if not waiting:
                     continue
@@ -555,13 +577,15 @@ def _run_prepared(
     failed = 0
     missing = 0
     logged: str | None = None
+    shared = group_sources(feeds)
     for cfg in feeds:
         try:
             prep = _prepare_feed(cfg)
             if prep.error is not None:
                 raise prep.error
             sent += _send_prepared(
-                cfg, prep, resolver, dry_run=dry_run, to=to, since=since, latest=latest
+                cfg, prep, resolver, dry_run=dry_run, to=to, since=since, latest=latest,
+                sources=shared.get(cfg.name.strip().casefold(), ()),
             )
         except SourceMissing as exc:
             # Nothing went wrong yet: fetchit has not filed anything for this
@@ -648,8 +672,12 @@ def _send_prepared(
     to: str | None,
     since: datetime | None,
     latest: bool = False,
+    sources: tuple[str, ...] = (),
 ) -> int:
     """Send one feed's new items, and record how far it got. Returns the count.
+
+    ``sources`` are the library feeds of every feed sending to this group, this
+    one included. With more than one, each keeps a watermark of its own there.
 
     The order here is deliberate. The group is looked up *before* deciding what
     to send, because the watermark lives on it — but it is only ever *created*
@@ -672,7 +700,7 @@ def _send_prepared(
     # and nothing to write one to. That leaves --to what it has always been —
     # a send that has no effect on rssignal's idea of where a feed got to.
     group = None if to else resolver.find(cfg.name)
-    mark = since or (read_watermark(group.description) if group else None)
+    mark = since or (read_watermark(group.description, cfg.library_name) if group else None)
     if latest:
         # Asked to forget how far the feed got: the newest item goes out as if
         # the group were new, and the watermark ends up on it, where it most
@@ -710,21 +738,29 @@ def _send_prepared(
     # now, since SignalGroup is frozen and its own copy goes stale immediately.
     current = "" if to else group.description
     sent = 0
-    for item in due:
-        before = current
-        marked = current if to else _record_progress(group, parsed, item, current)
-        try:
-            delivered = _handle_item(cfg, item, recipient, dry_run=False)
-        except Exception:
-            # The marker promised an item that never arrived. Put the old
-            # description back so the next run tries again.
-            if marked != before:
-                _rollback(group, before, item)
-            raise
-        # The watermark stands either way: an item deliberately stepped over is
-        # done with, and should not come round again tomorrow.
-        current = marked
-        sent += delivered
+    try:
+        for item in due:
+            before = current
+            marked = current if to else _record_progress(
+                group, parsed, item, current, cfg.library_name, sources
+            )
+            try:
+                delivered = _handle_item(cfg, item, recipient, dry_run=False)
+            except Exception:
+                # The marker promised an item that never arrived. Put the old
+                # description back so the next run tries again.
+                if marked != before:
+                    _rollback(group, before, item)
+                raise
+            # The watermark stands either way: an item deliberately stepped over
+            # is done with, and should not come round again tomorrow.
+            current = marked
+            sent += delivered
+    finally:
+        if not to:
+            # Another feed may send to this group later in the run, and must
+            # find the markers this one left, not the ones it found.
+            resolver.remember(group, current)
 
     return sent
 
@@ -734,8 +770,13 @@ def _record_progress(
     parsed: ParsedFeed,
     item: FeedItem,
     current: str,
+    source: str = "",
+    sources: tuple[str, ...] = (),
 ) -> str:
     """Move ``group``'s watermark to ``item``, and return the description now on it.
+
+    In a group that several feeds share, only ``source``'s own marker moves;
+    the others' stay where they were (see :func:`~rssignal.watermark.advance`).
 
     Called just before ``item`` is sent, so the group-detail line Signal puts in
     the chat appears above the item rather than after it. ``current`` is what the
@@ -753,7 +794,9 @@ def _record_progress(
     """
     blurb = strip_watermark(current) or parsed.description
     description = compose_description(
-        blurb, item.published, limit=GROUP_DESCRIPTION_MAX_CHARS
+        blurb,
+        advance(current, source, item.published, sources),
+        limit=GROUP_DESCRIPTION_MAX_CHARS,
     )
     try:
         update_group(group.id, description=description)

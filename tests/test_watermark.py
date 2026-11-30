@@ -122,3 +122,53 @@ def test_shorten_cuts_on_a_word_boundary():
 def test_shorten_hard_cuts_a_single_long_word():
     # No space to cut on, so it has to break the word rather than return nothing.
     assert shorten("a" * 40, 10) == "a" * 9 + "…"
+
+
+# --- Markers named for a source, in a group several feeds share --------------
+
+from rssignal.watermark import advance, read_marks
+
+T = datetime(2026, 11, 30, 4, 0, tzinfo=timezone.utc)
+U = datetime(2026, 11, 27, 16, 12, tzinfo=timezone.utc)
+
+
+def test_a_named_marker_round_trips_with_spaces_in_the_name():
+    text = compose_description("A school.", {"Les Acanthes": U, "Cantine": T}, limit=480)
+    assert text == (
+        "A school.\n\n"
+        "[rssignal@Les Acanthes 2026-11-27T16:12:00+00:00]\n"
+        "[rssignal@Cantine 2026-11-30T04:00:00+00:00]"
+    )
+    assert read_watermark(text, "les acanthes") == U
+    assert read_watermark(text, "Cantine") == T
+    assert strip_watermark(text) == "A school."
+
+
+def test_a_source_without_its_own_marker_reads_the_plain_one():
+    text = f"{format_watermark(U)}\n{format_watermark(T, 'Cantine')}"
+    assert read_watermark(text, "Les Acanthes") == U
+    assert read_watermark(text, "Cantine") == T
+    assert read_watermark(text) == U
+
+
+def test_advance_in_a_group_of_one_writes_the_plain_marker():
+    text = format_watermark(U, "Cantine")
+    assert advance(text, "Cantine", T, ("Cantine",)) == {None: T}
+
+
+def test_advance_hands_the_plain_marker_to_every_feed_of_a_shared_group():
+    marks = advance(format_watermark(U), "Cantine", T, ("Les Acanthes", "Cantine"))
+    assert marks == {"Les Acanthes": U, "Cantine": T}
+
+
+def test_advance_drops_the_marker_of_a_feed_that_left_the_group():
+    text = f"{format_watermark(U, 'Old')}\n{format_watermark(U, 'Blog')}"
+    assert advance(text, "Menu", T, ("Blog", "Menu")) == {"Blog": U, "Menu": T}
+
+
+def test_a_feed_with_no_mark_yet_is_left_without_one():
+    assert advance("", "Menu", T, ("Blog", "Menu")) == {"Menu": T}
+
+
+def test_the_paced_marker_is_still_not_a_named_one():
+    assert read_marks("[rssignal-paced 2026-01-01T00:00:00+00:00]") == {}

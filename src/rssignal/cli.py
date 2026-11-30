@@ -459,7 +459,7 @@ def _build_parser() -> argparse.ArgumentParser:
     fields.add_argument(
         "--feed",
         default=None,
-        help="configured feed to sample, by name or source (default: the first one)",
+        help="configured feed to sample, by group_name or source (default: the first one)",
     )
     fields.add_argument(
         "--source",

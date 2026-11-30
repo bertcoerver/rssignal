@@ -137,3 +137,20 @@ def test_force_uploads_a_picture_that_is_remembered_as_set(monkeypatch, own_libr
 
     assert artwork.refresh(_feeds("Pod"), _groups("Pod"), force=True) == 1
     assert len(updated) == 2
+
+
+def test_a_group_two_feeds_share_takes_the_first_ones_picture(monkeypatch, own_library):
+    # Each having a go would flip the picture back and forth every run.
+    _shelve(own_library, "Menu")
+    _shelve(own_library, "Blog", b"blog")
+    _shelve(own_library, "Other", b"other")
+    updated = _patch_uploads(monkeypatch)
+    feeds = [
+        FeedConfig(name="School", source="Menu"),
+        FeedConfig(name="School", source="Blog"),
+        FeedConfig(name="School", source="Other"),
+    ]
+
+    assert artwork.refresh(feeds, _groups("School")) == 1
+    assert artwork.refresh(feeds, _groups("School")) == 0
+    assert updated == [("School=", b"blog")]

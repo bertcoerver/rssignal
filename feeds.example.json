@@ -1,11 +1,13 @@
 {
   "feeds": [
     {
-      "name": "Some Blog",
+      "group_name": "Some Blog",
+      "source": "Some Blog",
       "message_template": "📰 {title}\n\n{description}\n\n{link}"
     },
     {
-      "name": "Some Podcast",
+      "group_name": "Some Podcast",
+      "source": "Some Podcast",
       "extract": {
         "episode_id": { "from": "link", "pattern": "/file/[^/]+/(\\d+)/" }
       },
@@ -13,14 +15,20 @@
       "preview_title": "🎧 {title}"
     },
     {
-      "name": "Daily Show",
+      "group_name": "Daily Show",
       "source": "The Daily Show"
     },
     {
-      "name": "Bureau Buitenland (NPO)"
+      "group_name": "School",
+      "source": "School blog"
     },
     {
-      "name": "3Blue1Brown"
+      "group_name": "School",
+      "source": "Canteen"
+    },
+    {
+      "group_name": "3Blue1Brown",
+      "source": "3Blue1Brown"
     }
   ]
 }

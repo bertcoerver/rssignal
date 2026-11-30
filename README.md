@@ -216,8 +216,8 @@ Each feed entry supports:
 
 | Key                 | Required | Description                                                            |
 | ------------------- | -------- | ---------------------------------------------------------------------- |
-| `name`              | yes      | The Signal group this feed sends to. Also `{feed_name}` in templates.  |
-| `source`            | no       | The feed in the library to send from — its `name` in fetchit.json. Defaults to `name`. |
+| `group_name`        | yes      | The Signal group this feed sends to. Feeds may share one: see [several feeds in one group](#several-feeds-in-one-group). Also `{feed_name}` in templates. |
+| `source`            | yes      | The feed in the library to send from — its `name` in fetchit.json.     |
 | `message_template`  | no       | Message text with `{field}` placeholders. Omit for the built-in layout. |
 | `extract`           | no       | Define new fields by regex against existing ones. See below.           |
 | `link_preview`      | no       | Send a link preview card. Defaults to on for items with audio, off for the rest. |
@@ -229,11 +229,18 @@ Each feed entry supports:
 | `<field>_excludes`  | no       | Don't send items whose field contains any of these terms.              |
 | `<field>_matches`   | no       | Send only items whose field matches any of these regexes.              |
 
-A feed with the same name in both configs needs nothing but its `name` here:
+The least a feed needs is both, even where they are the same:
 
 ```json
-{"feeds": [{"name": "Le Dessous des Images"}, {"name": "Bureau Buitenland"}]}
+{"feeds": [
+  {"group_name": "Le Dessous des Images", "source": "Le Dessous des Images"},
+  {"group_name": "Bureau Buitenland", "source": "Bureau Buitenland"}
+]}
 ```
+
+Earlier versions had one `name` for both, with `source` only where they
+differed. A feeds.json that still has `name` is refused with a message that
+spells out the two keys to write instead.
 
 Unknown keys are rejected, so a typo like `title_contain` is an error rather than a
 silently ignored setting. A `url` — or any other key about downloading, like
@@ -316,7 +323,7 @@ fetchit filed beyond it.
 
 ### One group per feed
 
-A feed's `name` is the Signal group it sends to. There is no recipient to look up
+A feed's `group_name` is the Signal group it sends to. There is no recipient to look up
 or paste in: on the first send rssignal finds the group of that name, and creates
 it if there isn't one.
 
@@ -418,7 +425,7 @@ rather than guess.
 
 **Before the first real run, check `rssignal groups`.** If the group you mean is
 named differently from the feed, rssignal will make a second one — rename the
-group in Signal, or change the feed's `name`.
+group in Signal, or change the feed's `group_name`.
 
 To try a real send without touching any group:
 
@@ -427,6 +434,35 @@ rssignal run --to +31611111111      # your own number; creates nothing
 ```
 
 `RSSIGNAL_RECIPIENT` is the default for `rssignal send` only. `run` ignores it.
+
+### Several feeds in one group
+
+Give two feeds the same `group_name` and they send to the same group — a
+school's blog and its canteen's menu, say. Each is still a feed of its own, with
+its own `source`, filters and template:
+
+```json
+{"group_name": "Les Acanthes", "source": "Les Acanthes"},
+{"group_name": "Les Acanthes", "source": "Cantine"}
+```
+
+The first reads the library's *Les Acanthes*, the second its *Cantine*, and both
+go to the group *Les Acanthes*. The same source twice in one group is refused:
+every item would go out twice.
+
+In a shared group each feed keeps a watermark of its own in the description,
+named after its source, so the menu moving on never makes the blog skip a post
+that fetchit filed late, or the other way round:
+
+```
+[rssignal@Les Acanthes 2026-11-27T16:12:00+00:00]
+[rssignal@Cantine 2026-11-30T04:00:00+00:00]
+```
+
+A group that had one feed and gains a second carries on where it was: a feed
+with no marker of its own reads the plain one, and the first send turns it into
+a marker per feed. Within a run the feeds send in the order feeds.json lists
+them. The group's picture is the artwork of the first of them that has some.
 
 ### Message templates
 
@@ -450,7 +486,7 @@ samples a real item from the library and lists what you can use:
 
 ```bash
 rssignal fields                                  # first feed in feeds.json
-rssignal fields --feed "Some Podcast"            # by name or source
+rssignal fields --feed "Some Podcast"            # by group_name or source
 rssignal fields --source "Some Podcast"          # a feed in the library, not yet in the config
 rssignal fields --item 3                         # sample the 3rd newest item
 ```
