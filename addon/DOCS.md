@@ -260,6 +260,14 @@ recently, by a run, by Home Assistant or by hand; and the log. Buttons start a
 run, a dry run or a group picture refresh now, with what it printed shown as it
 goes; a form sends a message to any group or number.
 
+**Sent messages** lists every message of the last seven days, newest first. The
+boxes above it narrow the list to one group or number, to what sent the
+message — a request to the send API (Home Assistant, a `rest_command`), a feed,
+or a person — and to the last 24 hours or the last hour. **Edit** rewrites a message's text and **Delete** removes it for
+everyone — for a day after it was sent, which is as long as Signal's apps go
+along with either; after that the buttons are grey. An edit carries text only,
+so expect a picture or a link's card to go with the old text.
+
 It is reached through Home Assistant's ingress, so it is behind your Home
 Assistant login and nothing else can open it.
 
@@ -324,6 +332,50 @@ rest_command:
 
 `to` is a group's name, a number, `group:<id>`, or a list of them;
 `attachments` is a list of base64 strings or `data:` URIs.
+
+### Changing a message afterwards: `/api/edit` and `/api/delete`
+
+A message sent with a `tag` can be rewritten or deleted later by that tag — one
+message that says "running" and then "done", rather than two:
+
+```yaml
+rest_command:
+  signal:
+    url: "http://a67c9053-rssignal:8099/api/send"
+    method: POST
+    content_type: "application/json"
+    payload: '{"to": "{{ to }}", "message": "{{ message }}", "tag": "{{ tag }}"}'
+  signal_edit:
+    url: "http://a67c9053-rssignal:8099/api/edit"
+    method: POST
+    content_type: "application/json"
+    payload: '{"tag": "{{ tag }}", "message": "{{ message }}"}'
+  signal_delete:
+    url: "http://a67c9053-rssignal:8099/api/delete"
+    method: POST
+    content_type: "application/json"
+    payload: '{"tag": "{{ tag }}"}'
+```
+
+```yaml
+actions:
+  - action: rest_command.signal
+    data: {to: "Laundry", tag: "washer", message: "The washing machine is running."}
+  # ...and when it finishes:
+  - action: rest_command.signal_edit
+    data: {tag: "washer", message: "The washing machine is done."}
+```
+
+A tag means the newest message sent with it that has not been deleted; add
+`"to"` when the same tag is used in several groups. `/api/send` also answers
+with an `id` per message, which both calls take as `{"id": ...}` instead, and
+`GET /api/messages` lists what can be named. Messages sent through the Signal
+Messenger integration carry no tag: change those from the panel.
+
+Signal's apps ignore an edit or a delete of a message older than about a day,
+so rssignal answers `400` for one rather than report a change nobody sees. An
+edit replaces the text and marks the message as edited; it carries no
+attachment.
 
 ### Who may send
 
@@ -454,7 +506,7 @@ backup.
 | Path (in the container) | On the host | Survives updates |
 |---|---|---|
 | `/data/signal-cli` | add-on volume | yes — the device keys |
-| `/data/cache.json`, `/data/pending.json` | add-on volume | yes |
+| `/data/cache.json`, `/data/pending.json`, `/data/sent.json` | add-on volume | yes |
 | `/data/rssignal.log` | add-on volume | yes |
 | `/config/feeds.json` | `/addon_configs/a67c9053_rssignal/` | yes |
 | `/media/fetchit/` | `/media/fetchit/` | fetchit's library, read only |
@@ -462,4 +514,6 @@ backup.
 Of these, only the signal-cli directory and `feeds.json` are irreplaceable. The
 cache is a speed cache and deleting it costs one slow run. `pending.json` is
 small but not nothing — it is what stops a podcast whose voice note failed from
-getting a second copy of its preview card.
+getting a second copy of its preview card. `sent.json` is the last week's
+messages, kept so they can be edited or deleted; without it they stay as they
+are.

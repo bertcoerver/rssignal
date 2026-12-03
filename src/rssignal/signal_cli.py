@@ -3,7 +3,8 @@
 rssignal shells out to ``signal-cli`` (install separately, e.g.
 ``brew install signal-cli``) rather than talking to Signal directly. This module
 covers the pieces needed to get messages out: locating the binary, linking an
-account, checking that an account is registered, and sending a text message.
+account, checking that an account is registered, sending a message, and editing
+or deleting one that was sent.
 
 Each message is sent with a one-shot ``signal-cli send`` invocation. That is
 fine for low volume; a long-running JSON-RPC daemon would be the optimization to
@@ -26,7 +27,7 @@ from dataclasses import dataclass
 
 from PIL import Image, UnidentifiedImageError
 
-from . import timing
+from . import sent, timing
 from .config import ConfigError, get_config, get_members
 from .watermark import compose_description, read_marks, shorten
 
@@ -181,8 +182,10 @@ def _is_transient_send(exc: SignalSendError) -> bool:
     return any(marker in text for marker in _TRANSIENT_SEND_MARKERS)
 
 
-def _sending(work, *, what: str) -> None:
+def _sending(work, *, what: str):
     """Run ``work``, trying again while it fails for a reason the network caused.
+
+    Returns what ``work`` returned.
 
     ``what`` names the send in the warning each retry prints, so an unattended
     run leaves a trace of having recovered rather than looking as though nothing
@@ -190,8 +193,7 @@ def _sending(work, *, what: str) -> None:
     """
     for attempt in range(1, SEND_RETRY_ATTEMPTS + 1):
         try:
-            work()
-            return
+            return work()
         except SignalSendError as exc:
             if attempt == SEND_RETRY_ATTEMPTS or not _is_transient_send(exc):
                 raise
@@ -1488,8 +1490,19 @@ def send_msg(
     voice_note: bool = False,
     preview: LinkPreview | None = None,
     timeout: float = 120,
-) -> None:
+    via: str = "",
+    tag: str = "",
+    edit_timestamp: int | None = None,
+) -> int | None:
     """Send ``msg`` as a Signal message, optionally with attachments.
+
+    Returns the timestamp Signal knows the message by, which is what an edit
+    or a delete of it has to name — or ``None`` if signal-cli's answer did not
+    carry one. The message is noted in :mod:`rssignal.sent` either way, with
+    ``via`` (what asked for it) and ``tag`` (the sender's own name for it).
+
+    ``edit_timestamp`` makes this an edit of the message sent with that
+    timestamp instead of a new one; :func:`edit_msg` is the way to ask.
 
     ``account`` (the sender) and ``recipient`` fall back to the configured
     ``RSSIGNAL_ACCOUNT`` / ``RSSIGNAL_RECIPIENT`` values when not given. A
@@ -1533,6 +1546,14 @@ def send_msg(
     check_recipient(recipient, account)
 
     body = clip_body(msg, preview.url if preview else None)
+    noted = {
+        "via": via,
+        "tag": tag,
+        "attachments": len(attachments or []),
+        "preview": preview is not None,
+        "voice_note": voice_note,
+        "edit_timestamp": edit_timestamp,
+    }
 
     if _daemon is not None:
         # The same options as the argv below, under the names jsonRpc gives
@@ -1551,6 +1572,8 @@ def send_msg(
                 params["previewDescription"] = preview.description
             if preview.image:
                 params["previewImage"] = preview.image
+        if edit_timestamp is not None:
+            params["editTimestamp"] = edit_timestamp
         if recipient.startswith(GROUP_PREFIX):
             params["groupId"] = recipient[len(GROUP_PREFIX):]
         elif recipient.startswith("+"):
@@ -1558,11 +1581,12 @@ def send_msg(
         else:
             raise ValueError(_bad_recipient(recipient))
         try:
-            _sending(
+            answer = _sending(
                 lambda: _daemon.request("send", params, timeout=timeout),
                 what="send",
             )
-            return
+            stamp = answer.get("timestamp") if isinstance(answer, dict) else None
+            return _note_sent(stamp, recipient, body, noted)
         except DaemonGone as exc:
             # The one case where falling through cannot duplicate a message:
             # the daemon never carried this one. Either the pipe refused the
@@ -1587,6 +1611,8 @@ def send_msg(
             argv.extend(["--preview-description", preview.description])
         if preview.image:
             argv.extend(["--preview-image", preview.image])
+    if edit_timestamp is not None:
+        argv.extend(["--edit-timestamp", str(edit_timestamp)])
     argv.extend(["-m", body])
     # Groups are addressed with -g rather than as a positional recipient.
     if recipient.startswith(GROUP_PREFIX):
@@ -1596,7 +1622,7 @@ def send_msg(
     else:
         raise ValueError(_bad_recipient(recipient))
 
-    def once() -> None:
+    def once() -> int | None:
         try:
             with timing.step("signal-cli", "send"):
                 result = subprocess.run(
@@ -1618,5 +1644,95 @@ def send_msg(
                 returncode=result.returncode,
                 stderr=result.stderr.strip(),
             )
+        # A send prints the message's timestamp, on a line of its own.
+        for line in (result.stdout or "").splitlines():
+            if line.strip().isdigit():
+                return int(line.strip())
+        return None
 
-    _sending(once, what="send")
+    return _note_sent(_sending(once, what="send"), recipient, body, noted)
+
+
+def _note_sent(stamp, recipient: str, body: str, noted: dict) -> int | None:
+    """Write a send down in :mod:`rssignal.sent`, and hand back its timestamp."""
+    stamp = stamp if isinstance(stamp, int) and not isinstance(stamp, bool) else None
+    edited = noted.pop("edit_timestamp")
+    if edited is not None:
+        sent.mark_edited(edited, recipient, body)
+    else:
+        sent.record(timestamp=stamp, recipient=recipient, text=body, **noted)
+    return stamp
+
+
+def edit_msg(
+    msg: str,
+    recipient: str,
+    timestamp: int,
+    *,
+    account: str | None = None,
+    timeout: float = 120,
+) -> str:
+    """Change the text of the message sent to ``recipient`` at ``timestamp``.
+
+    Returns the text as it went out, which is ``msg`` cut to
+    :data:`MESSAGE_MAX_BYTES` if it was longer.
+
+    ``timestamp`` is always the one the message was *first* sent with, however
+    often it has been edited since: that is the name every Signal app keeps for
+    it. An edit is a whole new message taking the old one's place, and this one
+    carries text only — so a message that had a file or a preview card should
+    be expected to lose it. (Not measured against a phone; it is what the
+    protocol says.)
+
+    Signal shows the message as edited, and keeps the earlier text for anyone
+    who taps to see it. Too late to edit is decided by the apps that receive
+    it, silently: see :data:`rssignal.sent.CHANGE_WINDOW`.
+    """
+    if not (msg or "").strip():
+        raise ValueError("An edited message can't be empty — delete it instead.")
+    body = clip_body(msg)
+    send_msg(body, recipient, account=account, timeout=timeout, edit_timestamp=timestamp)
+    return body
+
+
+def delete_msg(
+    recipient: str,
+    timestamp: int,
+    *,
+    account: str | None = None,
+    timeout: float = 60,
+) -> None:
+    """Delete the message sent to ``recipient`` at ``timestamp``, for everyone.
+
+    Signal's "delete for everyone": the message is replaced by a line saying it
+    was deleted, on every phone that honours the request. Like an edit, it is
+    asked of the apps that received the message, and one that is too old is
+    left where it is without a word — see :data:`rssignal.sent.CHANGE_WINDOW`.
+    """
+    if account is None:
+        account = get_config().account
+    check_recipient(recipient, account)
+
+    if recipient.startswith(GROUP_PREFIX):
+        where = {"groupId": recipient[len(GROUP_PREFIX):]}
+        argv = ["-g", recipient[len(GROUP_PREFIX):]]
+    else:
+        where = {"recipient": [recipient]}
+        argv = [recipient]
+
+    done = False
+    if _daemon is not None:
+        try:
+            _daemon.request("remoteDelete", {"targetTimestamp": timestamp, **where}, timeout=timeout)
+            done = True
+        except DaemonGone as exc:
+            # Asked again below. Deleting a message twice deletes it once.
+            _retire_daemon(exc)
+    if not done:
+        _one_shot(
+            account,
+            ["remoteDelete", "-t", str(timestamp), *argv],
+            what="remoteDelete",
+            timeout=timeout,
+        )
+    sent.mark_deleted(timestamp, recipient)

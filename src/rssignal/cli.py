@@ -156,7 +156,7 @@ def _cmd_challenge(args: argparse.Namespace) -> int:
 
 
 def _cmd_send(args: argparse.Namespace) -> int:
-    send_msg(args.message, recipient=args.to)
+    send_msg(args.message, recipient=args.to, via="cli")
     print("Message sent.")
     return 0
 

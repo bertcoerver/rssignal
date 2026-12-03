@@ -106,6 +106,14 @@ def running(monkeypatch, tmp_path):
     def fake_send(text, recipient=None, attachments=None, timeout=None, **kwargs):
         files = [open(path, "rb").read() for path in attachments or []]
         sent.append({"text": text, "recipient": recipient, "files": files})
+        # What the real one does besides: note the message, and hand back the
+        # timestamp Signal knows it by.
+        stamp = 1733222000000 + len(sent)
+        server.sent.record(
+            timestamp=stamp, recipient=recipient, text=text, attachments=len(files),
+            via=kwargs.get("via", ""), tag=kwargs.get("tag", ""),
+        )
+        return stamp
 
     monkeypatch.setattr(server, "send_msg", fake_send)
     monkeypatch.setattr(server, "list_groups", lambda: list(GROUPS))
@@ -500,3 +508,146 @@ def test_the_gui_can_create_a_group_for_notifications(running, monkeypatch):
     assert status == 400 and "already a group" in reply["error"]
     assert _call(base, "/api/create-group", {"name": "  "})[0] == 400
     assert len(made) == 2
+
+
+# --- what was sent, and changing it -----------------------------------------
+
+
+@pytest.fixture
+def changes(monkeypatch):
+    """signal-cli's edit and delete, faked: they note the change and are listed here."""
+    made = []
+
+    def fake_edit(text, recipient, timestamp, **kwargs):
+        made.append(("edit", recipient, timestamp, text))
+        server.sent.mark_edited(timestamp, recipient, text)
+        return text
+
+    def fake_delete(recipient, timestamp, **kwargs):
+        made.append(("delete", recipient, timestamp))
+        server.sent.mark_deleted(timestamp, recipient)
+
+    monkeypatch.setattr(server.signal_cli, "edit_msg", fake_edit)
+    monkeypatch.setattr(server.signal_cli, "delete_msg", fake_delete)
+    return made
+
+
+def test_a_send_answers_with_an_id_and_the_message_is_listed(running):
+    start, _ = running
+    base, _ = start()
+
+    status, reply = _call(base, "/api/send", {"message": "The washer is running.", "to": "Laundry", "tag": "washer"})
+    assert status == 201
+    assert reply["sent"] == ["group:AAAA1111+bbbb/cc="]
+    assert reply["messages"] == [{"id": "1733222000001", "to": "Laundry"}]
+
+    status, listing = _call(base, "/api/messages")
+    assert status == 200 and listing["days"] == 7 and listing["change_hours"] == 24
+    message, = listing["messages"]
+    assert message["id"] == "1733222000001" and message["text"] == "The washer is running."
+    assert message["to"] == "group:AAAA1111+bbbb/cc=" and message["to_name"] == "Laundry"
+    # The test's own address may use the panel, so that is what sent it.
+    assert message["via"] == "gui" and message["tag"] == "washer"
+    assert message["can_change"] is True and message["edited"] is None and message["deleted"] is None
+
+
+def test_the_list_says_what_sent_each_message_and_can_be_narrowed(running):
+    start, _ = running
+    base, _ = start(gui_from="10.9.9.9", api_from="127.0.0.1")
+    _call(base, "/api/send", {"message": "by request", "to": "Laundry"})
+    _call(base, "/v2/send", {"message": "by home assistant", "recipients": ["+31611111111"]})
+    server.sent.record(timestamp=5, recipient="group:AAAA1111+bbbb/cc=", text="an episode", via="feed")
+
+    everything = _call(base, "/api/messages")[1]["messages"]
+    assert [(m["text"], m["via"]) for m in everything] == [
+        ("an episode", "feed"), ("by home assistant", "signal-cli-rest-api"), ("by request", "api"),
+    ]
+    assert [m["text"] for m in _call(base, "/api/messages?via=api")[1]["messages"]] == ["by request"]
+    assert [m["text"] for m in _call(base, "/api/messages?to=laundry")[1]["messages"]] == ["an episode", "by request"]
+    assert _call(base, "/api/messages?to=Dishwasher")[0] == 400
+
+
+def test_the_signal_messenger_answer_carries_the_real_timestamp(running):
+    start, _ = running
+    base, _ = start()
+    assert _call(base, "/v2/send", {"message": "x", "recipients": ["Laundry"]})[1] == {"timestamp": "1733222000001"}
+
+
+def test_a_message_can_be_edited_by_id(running, changes):
+    start, _ = running
+    base, service = start()
+    sent_id = _call(base, "/api/send", {"message": "The washer is runing.", "to": "Laundry"})[1]["messages"][0]["id"]
+
+    status, reply = _call(base, "/api/edit", {"id": sent_id, "message": "The washer is running."})
+
+    assert status == 200
+    assert reply["message"]["text"] == "The washer is running." and reply["message"]["edited"]
+    assert reply["message"]["id"] == sent_id and reply["message"]["to_name"] == "Laundry"
+    assert changes == [("edit", "group:AAAA1111+bbbb/cc=", int(sent_id), "The washer is running.")]
+    assert service.activity[0]["kind"] == "edit"
+    assert _call(base, "/api/messages")[1]["messages"][0]["text"] == "The washer is running."
+
+
+def test_a_message_can_be_edited_and_deleted_by_its_tag(running, changes):
+    """What an automation does: it never saw an id, and knows what it called the message."""
+    start, _ = running
+    base, service = start()
+    _call(base, "/api/send", {"message": "Washer: running", "to": "Laundry", "tag": "washer"})
+    _call(base, "/api/send", {"message": "Someone is at the door", "to": "Laundry"})
+
+    assert _call(base, "/api/edit", {"tag": "washer", "to": "Laundry", "message": "Washer: done"})[0] == 200
+    status, reply = _call(base, "/api/delete", {"tag": "washer"})
+
+    assert status == 200 and reply["message"]["deleted"] and reply["message"]["can_change"] is False
+    assert [c[0] for c in changes] == ["edit", "delete"] and {c[2] for c in changes} == {1733222000001}
+    assert service.activity[0]["kind"] == "delete"
+    # Nothing is tagged "washer" any more.
+    status, reply = _call(base, "/api/delete", {"tag": "washer"})
+    assert status == 404 and "tagged 'washer'" in reply["error"]
+
+
+def test_changing_a_message_is_refused_when_it_cannot_work(running, changes, monkeypatch):
+    start, _ = running
+    base, _ = start()
+    sent_id = _call(base, "/api/send", {"message": "hi", "to": "Laundry"})[1]["messages"][0]["id"]
+
+    assert _call(base, "/api/edit", {"message": "new"})[0] == 400
+    assert _call(base, "/api/edit", {"id": "the last one", "message": "new"})[0] == 400
+    assert _call(base, "/api/edit", {"id": sent_id, "message": "  "})[0] == 400
+    assert _call(base, "/api/delete", {"id": "42"})[0] == 404
+    # The right id in the wrong place is not that message.
+    assert _call(base, "/api/delete", {"id": sent_id, "to": "+31611111111"})[0] == 404
+
+    # A day on, Signal's apps would ignore the request: say so instead of sending it.
+    later = time.time() + 25 * 60 * 60
+    monkeypatch.setattr(server.sent.time, "time", lambda: later)
+    status, reply = _call(base, "/api/delete", {"id": sent_id})
+    assert status == 400 and "more than 24 hours ago" in reply["error"]
+    assert _call(base, "/api/messages")[1]["messages"][0]["can_change"] is False
+    assert changes == []
+
+
+def test_a_deleted_message_cannot_be_changed_again(running, changes):
+    start, _ = running
+    base, _ = start()
+    sent_id = _call(base, "/api/send", {"message": "hi", "to": "Laundry"})[1]["messages"][0]["id"]
+    assert _call(base, "/api/delete", {"id": sent_id})[0] == 200
+
+    status, reply = _call(base, "/api/edit", {"id": sent_id, "message": "new"})
+    assert status == 400 and "already been deleted" in reply["error"]
+    assert len(changes) == 1
+
+
+def test_changing_messages_needs_what_sending_needs(running, changes):
+    start, _ = running
+    base, _ = start(gui_from="10.9.9.9", api_from="10.9.9.9", api_token="s3cret")
+    headers = {"Authorization": "Bearer s3cret"}
+    sent_id = _call(base, "/api/send", {"message": "hi", "to": "Laundry"}, headers)[1]["messages"][0]["id"]
+
+    assert _call(base, "/api/messages")[0] == 403
+    assert _call(base, "/api/edit", {"id": sent_id, "message": "new"})[0] == 403
+    assert _call(base, "/api/delete", {"id": sent_id})[0] == 403
+    assert changes == []
+
+    assert _call(base, "/api/messages", headers=headers)[1]["messages"][0]["via"] == "api"
+    assert _call(base, "/api/delete", {"id": sent_id}, headers)[0] == 200

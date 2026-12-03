@@ -1132,6 +1132,7 @@ def _send_all(
             attachments=only.attachments,
             voice_note=only.voice_note,
             preview=only.preview,
+            via="feed",
         )
         return
 
@@ -1159,6 +1160,7 @@ def _send_all(
             attachments=message.attachments,
             voice_note=message.voice_note,
             preview=message.preview,
+            via="feed",
         )
         if not last:
             pending.remember(note)

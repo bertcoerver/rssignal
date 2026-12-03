@@ -20,7 +20,13 @@ What it serves, on one port:
     are by the time a request arrives.
 ``/api/send``
     ``{"message": "...", "to": "Laundry"}`` (``to`` may also be a list). For
-    ``rest_command``, scripts, anything that can POST JSON.
+    ``rest_command``, scripts, anything that can POST JSON. Answers with an
+    ``id`` per message, and takes a ``tag`` to find the message by later.
+``/api/messages``, ``/api/edit``, ``/api/delete``
+    What was sent in the last week, and changing it: ``{"id": ..., "message":
+    "..."}`` rewrites a message, ``{"id": ...}`` deletes it for everyone. A
+    ``tag`` (with ``to``, if it is used in several places) names the newest
+    message sent under it instead. See :mod:`rssignal.sent`.
 ``/v1/about``, ``/v2/send``, ``/v1/send``
     The parts of `signal-cli-rest-api <https://github.com/bbernhard/signal-cli-rest-api>`_
     that Home Assistant's own **Signal Messenger** integration uses, so it works
@@ -30,7 +36,7 @@ What it serves, on one port:
     downloaded something for these feeds. If any of them is a feed rssignal
     sends from, a run starts — or, if one is under way, another follows it.
 
-The send endpoints and ``/api/fetched`` answer clients in :data:`API_FROM_ENV`, or any client that
+The send, edit and delete endpoints and ``/api/fetched`` answer clients in :data:`API_FROM_ENV`, or any client that
 presents :data:`API_TOKEN_ENV` as a bearer token. A recipient is a phone
 number, ``group:<id>``, ``group.<id>`` the way signal-cli-rest-api writes it,
 or simply the name of a group.
@@ -61,7 +67,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, signal_cli
+from . import __version__, sent, signal_cli
 from .config import ConfigError, get_config, get_members
 from .errorlog import log_exception, log_line, log_path
 from .feeds import (
@@ -132,6 +138,10 @@ _MIME_EXT = {
 
 class SendRefused(ValueError):
     """A send request that is wrong in itself: say so, don't log a traceback."""
+
+
+class NoSuchMessage(SendRefused):
+    """An edit or a delete of a message rssignal has no record of."""
 
 
 # --- who is speaking --------------------------------------------------------
@@ -666,8 +676,12 @@ class Service:
 
     # sending
 
-    def send(self, message: str, to: str | list[str], attachments: list[str] | None = None, *, via: str) -> list[str]:
-        """Send ``message`` to every recipient in ``to``. Returns where it went."""
+    def send(self, message: str, to: str | list[str], attachments: list[str] | None = None, *, via: str, tag: str = "") -> list[dict]:
+        """Send ``message`` to every recipient in ``to``.
+
+        Returns one ``{"to", "recipient", "id"}`` per message that went out;
+        ``id`` is what :meth:`edit` and :meth:`delete` take.
+        """
         targets = [to] if isinstance(to, str) else list(to or [])
         if not targets:
             raise SendRefused("No recipient: give \"to\" (or \"recipients\").")
@@ -698,14 +712,122 @@ class Service:
                 with open(path, "wb") as fh:
                     fh.write(data)
                 paths.append(path)
+            out = []
             for target, recipient in zip(targets, recipients):
                 try:
-                    send_msg(message or "", recipient=recipient, attachments=paths or None, timeout=SEND_TIMEOUT)
+                    stamp = send_msg(message or "", recipient=recipient, attachments=paths or None, timeout=SEND_TIMEOUT, via=via, tag=tag)
                 except Exception as exc:
                     self.note("send", f"to {target}: {exc}", ok=False, via=via)
                     raise
                 self.note("send", f"to {target}: {_short(message)}", via=via)
-        return recipients
+                out.append({"to": target, "recipient": recipient, "id": str(stamp) if stamp else None})
+        return out
+
+    # what was sent, and changing it
+
+    def messages(self, *, days: float = sent.KEEP_DAYS, to: str = "", via: str = "") -> list[dict]:
+        """The messages of the last ``days`` days, newest first, for showing.
+
+        ``to`` keeps one recipient's — a group's name, a number, ``group:<id>``;
+        ``via`` keeps what one kind of sender sent (``feed``, ``api``, ...).
+        """
+        entries = sent.recent(min(days, sent.KEEP_DAYS))
+        if not entries:
+            return []  # Polled by the panel: no signal-cli call for an empty list.
+        try:
+            groups = self.groups()
+        except (SignalError, ConfigError):
+            groups = []  # The list is still worth showing, with ids for names.
+        only = resolve_recipient(to, groups) if to.strip() else None
+        names = {g.recipient: g.name for g in groups}
+        return [
+            self._view(entry, names)
+            for entry in entries
+            if (only is None or entry["recipient"] == only) and (not via or entry["via"] == via)
+        ]
+
+    @staticmethod
+    def _view(entry: dict, names: dict[str, str] | None = None) -> dict:
+        recipient = entry["recipient"]
+        return {
+            "id": str(entry["timestamp"]) if entry["timestamp"] else None,
+            "when": _iso(entry["at"]),
+            "to": recipient,
+            "to_name": (names or {}).get(recipient) or recipient,
+            "via": entry["via"],
+            "tag": entry["tag"],
+            "text": entry["text"],
+            "attachments": entry["attachments"],
+            "preview": entry["preview"],
+            "voice_note": entry["voice_note"],
+            "edited": _iso(entry["edited"]) if entry["edited"] else None,
+            "deleted": _iso(entry["deleted"]) if entry["deleted"] else None,
+            "can_change": sent.changeable(entry),
+            "change_until": _iso(entry["at"] + sent.CHANGE_WINDOW),
+        }
+
+    def _sent_message(self, id: str, tag: str, to: str) -> dict:  # noqa: A002 - the API's word
+        """The one message an edit or a delete is about, or a refusal saying why not."""
+        id, tag, to = (id or "").strip(), (tag or "").strip(), (to or "").strip()  # noqa: A001
+        if not id and not tag:
+            raise SendRefused('Which message? Give its "id" (from the answer to the send, or /api/messages) or the "tag" it was sent with.')
+        if id and not id.isdigit():
+            raise SendRefused(f"{id!r} is not a message id.")
+        recipient = resolve_recipient(to, self.groups()) if to else None
+        entry = sent.find(timestamp=int(id), recipient=recipient) if id else sent.find(tag=tag, recipient=recipient)
+        if entry is None:
+            what = f"with id {id}" if id else f"tagged {tag!r}"
+            raise NoSuchMessage(f"No message {what} was sent{' there' if to else ''} in the last {sent.KEEP_DAYS} days.")
+        if entry["deleted"]:
+            raise SendRefused("That message has already been deleted.")
+        if not sent.changeable(entry):
+            hours = sent.CHANGE_WINDOW // 3600
+            raise SendRefused(
+                f"That message was sent more than {hours} hours ago. Signal no longer "
+                "changes a message that old: the apps that have it ignore the request."
+                if entry["timestamp"] else
+                "signal-cli gave no timestamp for that message when it was sent, so there is nothing to tell Signal to change."
+            )
+        return entry
+
+    def edit(self, message: str, *, id: str = "", tag: str = "", to: str = "", via: str) -> dict:  # noqa: A002
+        """Rewrite a message rssignal sent. Signal shows it as edited."""
+        if not (message or "").strip():
+            raise SendRefused("An edited message can't be empty — delete it instead.")
+        entry = self._sent_message(id, tag, to)
+        self.ensure_daemon()
+        try:
+            text = signal_cli.edit_msg(message, entry["recipient"], entry["timestamp"], timeout=SEND_TIMEOUT)
+        except signal_cli.RecipientNotAllowed as exc:
+            raise SendRefused(str(exc)) from exc
+        except Exception as exc:
+            self.note("edit", f"{_short(entry['text'], 40)}: {exc}", ok=False, via=via)
+            raise
+        self.note("edit", f"{_short(entry['text'], 40)} → {_short(text, 40)}", via=via)
+        return self._changed(entry)
+
+    def delete(self, *, id: str = "", tag: str = "", to: str = "", via: str) -> dict:  # noqa: A002
+        """Delete a message rssignal sent, for everyone who got it."""
+        entry = self._sent_message(id, tag, to)
+        self.ensure_daemon()
+        try:
+            signal_cli.delete_msg(entry["recipient"], entry["timestamp"], timeout=SEND_TIMEOUT)
+        except signal_cli.RecipientNotAllowed as exc:
+            raise SendRefused(str(exc)) from exc
+        except Exception as exc:
+            self.note("delete", f"{_short(entry['text'], 60)}: {exc}", ok=False, via=via)
+            raise
+        self.note("delete", _short(entry["text"], 60), via=via)
+        return self._changed(entry)
+
+    def _changed(self, entry: dict) -> dict:
+        """``entry`` as the record has it now, after an edit or a delete."""
+        now = sent.find(timestamp=entry["timestamp"], recipient=entry["recipient"]) or entry
+        try:
+            names = {g.recipient: g.name for g in self.groups()}
+        except (SignalError, ConfigError):
+            names = {}
+        return self._view(now, names)
 
     def create_group(self, name: str) -> dict:
         """Make a group for notifications, with the configured members in it.
@@ -935,6 +1057,10 @@ class Handler(BaseHTTPRequestHandler):
         self._json(HTTPStatus.FORBIDDEN, {"error": f"Sending is not open to {client}."})
         return False
 
+    def _via(self) -> str:
+        """What to call the sender of this request: the panel, or something else."""
+        return "gui" if allowed(self._client(), self.service.gui_from) else "api"
+
     # routes
 
     def do_GET(self) -> None:  # noqa: N802 - the stdlib's name
@@ -951,6 +1077,19 @@ class Handler(BaseHTTPRequestHandler):
                         "version": f"rssignal-{__version__}",
                         "capabilities": {"v2/send": []},
                     })
+                return
+            if path == "/api/messages":
+                if self._api_ok():
+                    try:
+                        days = float((query.get("days") or [sent.KEEP_DAYS])[0])
+                    except ValueError:
+                        days = sent.KEEP_DAYS
+                    try:
+                        found = svc.messages(days=days, to=(query.get("to") or [""])[0], via=(query.get("via") or [""])[0])
+                    except SendRefused as exc:
+                        self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
+                        return
+                    self._json(HTTPStatus.OK, {"messages": found, "days": sent.KEEP_DAYS, "change_hours": sent.CHANGE_WINDOW // 3600})
                 return
             if not self._gui_ok():
                 return
@@ -996,8 +1135,10 @@ class Handler(BaseHTTPRequestHandler):
                     attachments = [attachments]
                 if path == "/v1/send" and body.get("base64_attachment"):
                     attachments = [body["base64_attachment"]]
-                svc.send(str(body.get("message") or ""), body.get("recipients") or [], attachments, via="signal-cli-rest-api")
-                self._json(HTTPStatus.CREATED, {"timestamp": str(int(time.time() * 1000))})
+                out = svc.send(str(body.get("message") or ""), body.get("recipients") or [], attachments, via="signal-cli-rest-api")
+                # The first message's own timestamp, as signal-cli-rest-api
+                # answers — it is that message's id for /api/edit and /api/delete.
+                self._json(HTTPStatus.CREATED, {"timestamp": out[0]["id"] or str(int(time.time() * 1000))})
                 return
             if path == "/api/fetched":
                 if not self._api_ok():
@@ -1012,9 +1153,19 @@ class Handler(BaseHTTPRequestHandler):
                     return
                 body = self._body()
                 to = body.get("to", body.get("recipients"))
-                via = "gui" if allowed(self._client(), svc.gui_from) else "api"
-                sent = svc.send(str(body.get("message") or ""), to, body.get("attachments") or [], via=via)
-                self._json(HTTPStatus.CREATED, {"sent": sent})
+                out = svc.send(str(body.get("message") or ""), to, body.get("attachments") or [], via=self._via(), tag=str(body.get("tag") or "").strip())
+                self._json(HTTPStatus.CREATED, {"sent": [m["recipient"] for m in out], "messages": [{"id": m["id"], "to": m["to"]} for m in out]})
+                return
+            if path in ("/api/edit", "/api/delete"):
+                if not self._api_ok():
+                    return
+                body = self._body()
+                which = {"id": str(body.get("id") or ""), "tag": str(body.get("tag") or ""), "to": str(body.get("to") or "")}
+                if path == "/api/edit":
+                    changed = svc.edit(str(body.get("message") or ""), via=self._via(), **which)
+                else:
+                    changed = svc.delete(via=self._via(), **which)
+                self._json(HTTPStatus.OK, {"message": changed})
                 return
             if not self._gui_ok():
                 return
@@ -1041,6 +1192,8 @@ class Handler(BaseHTTPRequestHandler):
                 self._json(HTTPStatus.OK, svc.verify(str(body.get("code") or ""), pin=str(body.get("pin") or "")))
             else:
                 self._json(HTTPStatus.NOT_FOUND, {"error": "Not found."})
+        except NoSuchMessage as exc:
+            self._json(HTTPStatus.NOT_FOUND, {"error": str(exc)})
         except SendRefused as exc:
             self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
         except (ValueError, SignalError, FeedError, ConfigError) as exc:

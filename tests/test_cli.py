@@ -14,7 +14,7 @@ from rssignal.signal_cli import SignalGroup, SignalSendError
 def test_send_success(monkeypatch, capsys):
     captured = {}
 
-    def fake_send(message, recipient=None):
+    def fake_send(message, recipient=None, **kwargs):
         captured["message"] = message
         captured["recipient"] = recipient
 
@@ -28,7 +28,7 @@ def test_send_success(monkeypatch, capsys):
 
 
 def test_send_error_returns_1(monkeypatch, capsys):
-    def fake_send(message, recipient=None):
+    def fake_send(message, recipient=None, **kwargs):
         raise SignalSendError("failed", returncode=1, stderr="bad")
 
     monkeypatch.setattr(cli, "send_msg", fake_send)
@@ -432,7 +432,7 @@ def test_doctor_reports_where_the_error_log_goes(monkeypatch, capsys, error_log)
 
 
 def test_known_error_is_logged_with_its_traceback(monkeypatch, capsys, error_log):
-    def fake_send(message, recipient=None):
+    def fake_send(message, recipient=None, **kwargs):
         raise SignalSendError("failed", returncode=1, stderr="bad")
 
     monkeypatch.setattr(cli, "send_msg", fake_send)
@@ -447,7 +447,7 @@ def test_known_error_is_logged_with_its_traceback(monkeypatch, capsys, error_log
 
 
 def test_unexpected_error_is_logged_and_still_raised(monkeypatch, error_log):
-    def fake_send(message, recipient=None):
+    def fake_send(message, recipient=None, **kwargs):
         raise RuntimeError("something nobody planned for")
 
     monkeypatch.setattr(cli, "send_msg", fake_send)

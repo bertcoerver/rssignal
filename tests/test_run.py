@@ -132,7 +132,7 @@ def _capture_sends(monkeypatch):
     sends = []
 
     def fake_send(
-        text, recipient=None, attachments=None, voice_note=False, preview=None
+        text, recipient=None, attachments=None, voice_note=False, preview=None, **kwargs
     ):
         sends.append(
             {
@@ -1505,7 +1505,7 @@ def _half_failing_sends(monkeypatch, *, fail_voice_notes):
     sends = []
 
     def fake_send(
-        text, recipient=None, attachments=None, voice_note=False, preview=None
+        text, recipient=None, attachments=None, voice_note=False, preview=None, **kwargs
     ):
         if voice_note and fail_voice_notes[0]:
             raise SignalError("Connection reset (PushNetworkException)")
@@ -1722,7 +1722,7 @@ def test_run_resends_only_the_parts_that_did_not_go_out(monkeypatch, capsys):
     failing = [True]
     sends = []
 
-    def flaky_send(text, recipient=None, attachments=None, voice_note=False, preview=None):
+    def flaky_send(text, recipient=None, attachments=None, voice_note=False, preview=None, **kwargs):
         if attachments == ["/tmp/p3.mp4"] and failing[0]:
             raise SignalError("Connection reset (PushNetworkException)")
         sends.append(attachments)
@@ -1920,7 +1920,7 @@ def test_a_post_interrupted_part_way_is_finished_not_repeated(monkeypatch):
     monkeypatch.setattr(run, "split_temp", _whole)
     sent, fail = [], [True]
 
-    def flaky_send(text, recipient=None, attachments=None, voice_note=False, preview=None):
+    def flaky_send(text, recipient=None, attachments=None, voice_note=False, preview=None, **kwargs):
         if text.startswith("Deux") and fail[0]:
             fail[0] = False
             raise SignalError("network went away")

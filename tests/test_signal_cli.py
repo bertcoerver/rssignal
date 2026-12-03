@@ -1522,3 +1522,99 @@ def test_only_a_configured_member_can_be_uninvited(guarded):
     update_group("MINE=", uninvite=["+31611111111"], account=ME)
     at = guarded[0].index("--remove-member")
     assert guarded[0][at + 1] == "+31611111111"
+
+
+# --- the timestamp a send comes back with, and editing and deleting by it ---
+
+
+def test_send_msg_returns_the_timestamp_and_notes_the_message(have_binary, monkeypatch):
+    monkeypatch.setattr(
+        signal_cli.subprocess, "run", lambda *a, **k: _completed(stdout="1733222000123\n")
+    )
+
+    stamp = send_msg("hello", recipient="group:G=", account="+31600000000", via="api", tag="washer")
+
+    assert stamp == 1733222000123
+    entry, = signal_cli.sent.recent()
+    assert (entry["timestamp"], entry["recipient"], entry["text"]) == (1733222000123, "group:G=", "hello")
+    assert (entry["via"], entry["tag"]) == ("api", "washer")
+
+
+def test_a_send_without_a_timestamp_is_still_noted(have_binary, monkeypatch):
+    monkeypatch.setattr(signal_cli.subprocess, "run", lambda *a, **k: _completed())
+
+    assert send_msg("hello", recipient="group:G=", account="+31600000000") is None
+    entry, = signal_cli.sent.recent()
+    assert entry["timestamp"] is None and entry["text"] == "hello"
+
+
+def test_a_failed_send_is_not_noted(have_binary, monkeypatch):
+    monkeypatch.setattr(
+        signal_cli.subprocess, "run", lambda *a, **k: _completed(returncode=1, stderr="nope")
+    )
+    with pytest.raises(SignalSendError):
+        send_msg("hello", recipient="group:G=", account="+31600000000")
+    assert signal_cli.sent.recent() == []
+
+
+def test_edit_msg_points_at_the_original_timestamp(have_binary, monkeypatch):
+    signal_cli.sent.record(timestamp=1000, recipient="group:G=", text="runing")
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        captured.append(argv)
+        return _completed(stdout="2000\n")
+
+    monkeypatch.setattr(signal_cli.subprocess, "run", fake_run)
+
+    assert signal_cli.edit_msg("running", "group:G=", 1000, account="+31600000000") == "running"
+
+    argv, = captured
+    assert argv[argv.index("--edit-timestamp") + 1] == "1000"
+    assert argv[argv.index("-m") + 1] == "running"
+    assert argv[-2:] == ["-g", "G="]
+    # Still one message, under the timestamp it was first sent with.
+    entry, = signal_cli.sent.recent()
+    assert (entry["timestamp"], entry["text"], entry["edits"]) == (1000, "running", 1)
+
+
+def test_edit_msg_refuses_an_empty_text(have_binary):
+    with pytest.raises(ValueError, match="delete it instead"):
+        signal_cli.edit_msg("  ", "group:G=", 1000, account="+31600000000")
+
+
+@pytest.mark.parametrize(
+    "recipient, tail",
+    [("group:G=", ["-g", "G="]), ("+31611111111", ["+31611111111"])],
+)
+def test_delete_msg_builds_a_remote_delete(have_binary, monkeypatch, recipient, tail):
+    signal_cli.sent.record(timestamp=1000, recipient=recipient, text="oops")
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        captured.append(argv)
+        return _completed()
+
+    monkeypatch.setattr(signal_cli.subprocess, "run", fake_run)
+
+    signal_cli.delete_msg(recipient, 1000, account="+31600000000")
+
+    assert captured == [[FAKE_BIN, "-a", "+31600000000", "remoteDelete", "-t", "1000", *tail]]
+    assert signal_cli.sent.find(timestamp=1000)["deleted"]
+
+
+def test_a_delete_that_failed_leaves_the_message_listed_as_it_was(have_binary, monkeypatch):
+    signal_cli.sent.record(timestamp=1000, recipient="group:G=", text="oops")
+    monkeypatch.setattr(
+        signal_cli.subprocess, "run", lambda *a, **k: _completed(returncode=1, stderr="nope")
+    )
+    with pytest.raises(SignalSendError):
+        signal_cli.delete_msg("group:G=", 1000, account="+31600000000")
+    assert signal_cli.sent.find(timestamp=1000)["deleted"] is None
+
+
+@pytest.mark.guarded
+def test_a_message_somewhere_rssignal_may_not_send_cannot_be_deleted(have_binary, monkeypatch):
+    monkeypatch.setattr(signal_cli, "list_groups", lambda *, account=None: [])
+    with pytest.raises(signal_cli.RecipientNotAllowed):
+        signal_cli.delete_msg("group:NOT-MINE=", 1000, account="+31600000000")

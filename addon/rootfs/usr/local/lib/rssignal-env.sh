@@ -47,6 +47,9 @@ mkdir -p "${XDG_DATA_HOME}/signal-cli"
 # one of them decides whether a half-sent episode gets its second message.
 export RSSIGNAL_CACHE="/data/cache.json"
 export RSSIGNAL_PENDING="/data/pending.json"
+# What was sent in the last week, which is what the panel's edit and delete
+# buttons go by. Lost, the messages stay as they are and can no longer be changed.
+export RSSIGNAL_SENT="/data/sent.json"
 export RSSIGNAL_LOCK="/data/run.lock"
 export RSSIGNAL_LOG="/data/rssignal.log"
 

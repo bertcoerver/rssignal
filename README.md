@@ -177,11 +177,16 @@ and serves on one port:
 
 - **A GUI** at `/`: whether the account is linked, every feed with its group, how
   much of it is waiting and how far it has been sent, run / dry run / picture
-  refresh buttons with their output, a form to send a message, recent activity,
-  the log, and linking a Signal account by QR code.
+  refresh buttons with their output, a form to send a message, the messages of
+  the last week with buttons to edit or delete each, recent activity, the log,
+  and linking a Signal account by QR code.
 - **`POST /api/send`** with `{"to": "Laundry", "message": "..."}` — `to` a group's
   name, a number, `group:<id>` or a list of them; `attachments` a list of base64
-  strings or `data:` URIs. Answers `201`, or a JSON `{"error": ...}`.
+  strings or `data:` URIs. Answers `201` with an `id` for each message it sent,
+  or a JSON `{"error": ...}`. A `tag` names the message, to change it later
+  without keeping its id.
+- **`POST /api/edit`** and **`POST /api/delete`** — see
+  [Editing and deleting what was sent](#editing-and-deleting-what-was-sent).
 - **`GET /v1/about`, `POST /v2/send`**: what Home Assistant's built-in
   [Signal Messenger](https://www.home-assistant.io/integrations/signal_messenger/)
   integration calls, so it can use rssignal as its `url` — see
@@ -203,6 +208,44 @@ Only this machine may use either, unless told otherwise:
 `--host 0.0.0.0` listens beyond this machine; `--on-start run` runs once at
 start. While it is up, use its buttons rather than `rssignal run` in a shell,
 which would start a second signal-cli for the same account.
+
+### Editing and deleting what was sent
+
+Every message rssignal sends — a feed's, the GUI's, the send API's, `rssignal
+send`'s — is noted for seven days in `~/.cache/rssignal/sent.json` (or
+`$RSSIGNAL_SENT`), with the timestamp Signal knows it by. That timestamp is the
+only handle there is on a sent message, and signal-cli cannot be asked for it
+afterwards, so it is written down as the message goes out.
+
+The GUI lists them under **Sent messages**, newest first, to narrow by where a
+message went, by what sent it (a request to the send API, a feed, or a
+person) and by how long ago, each with an **Edit** and a **Delete** button. The same over HTTP, for
+whoever may send:
+
+| | |
+|---|---|
+| `GET /api/messages` | The list. `?to=Laundry` and `?via=api` (or `feed`, `gui`, `cli`, `signal-cli-rest-api`) narrow it. |
+| `POST /api/edit` | `{"id": "1733222000123", "message": "The new text."}` |
+| `POST /api/delete` | `{"id": "1733222000123"}` — Signal's "delete for everyone". |
+
+`id` is what `/api/send` answered with (and what `/v2/send` calls `timestamp`).
+Something that cannot keep an id — an automation — gives the message a `tag`
+when sending it and names that instead: `{"tag": "washer", "message": "The
+washing machine is done."}` changes the newest message sent with
+`"tag": "washer"` that has not been deleted. Add `"to"` when one tag is in use
+in several groups. Both answer `200` with the message as it now stands, `404`
+when there is no such message, and `400` when it cannot be changed.
+
+What Signal allows is narrower than the list:
+
+- **A day.** Signal's apps ignore an edit or a delete of a message older than
+  about 24 hours, without saying so. rssignal refuses instead of pretending,
+  and the buttons go grey.
+- **An edit is text only.** It replaces the whole message, so one that carried
+  a file or a link preview card should be expected to lose it. The message is
+  marked as edited, and its earlier text stays readable to anyone who taps it.
+- **Deleting a feed's message does not send it again**, and does not move the
+  feed's watermark: the item still counts as sent.
 
 ## Feeds
 
@@ -956,7 +999,9 @@ thing to try if sending ever misbehaves.
 
 The cache (`~/.cache/rssignal/cache.json`, or `$RSSIGNAL_CACHE`) holds only the
 picture last put on each group. Nothing in it decides what gets sent; deleting it
-costs at most one redundant picture upload per group. `pending.json` beside it
+costs at most one redundant picture upload per group. `sent.json` beside it is
+what editing and deleting a sent message go by; without it the messages stay as
+they are. `pending.json` beside it
 holds the unsent half of a two-message episode, and losing it costs a duplicated
 card, never a lost item.
 

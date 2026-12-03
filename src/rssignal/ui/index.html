@@ -59,6 +59,13 @@
   ol { margin: 8px 0; padding-left: 22px; }
   .row { display: flex; gap: 8px; } .row > * { flex: 1; }
   code { background: var(--code); border-radius: 4px; padding: 0 4px; font-size: 13px; }
+  .filters { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+  .filters select { width: auto; min-width: 180px; }
+  #messages td.when, #messages td.acts { white-space: nowrap; }
+  #messages .body { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 9em; overflow: auto; min-width: 220px; }
+  #messages .gone .body { text-decoration: line-through; color: var(--muted); }
+  #messages .pill { margin: 3px 4px 0 0; }
+  #messages textarea { min-width: 260px; min-height: 90px; }
 </style>
 </head>
 <body>
@@ -174,6 +181,31 @@
         <button id="group-btn" style="flex:0 0 auto">Create the group</button>
       </div>
       <p id="group-result" class="muted"></p>
+    </section>
+
+    <section class="wide">
+      <h2>Sent messages <span class="spacer"></span><button class="small" id="messages-refresh">Refresh</button></h2>
+      <div class="filters">
+        <select id="messages-to" aria-label="Sent to"><option value="">Every group and number</option></select>
+        <select id="messages-via" aria-label="Sent by">
+          <option value="">Whatever sent it</option>
+          <option value="request">A request to the send API</option>
+          <option value="feed">A feed</option>
+          <option value="hand">By hand, here or on the command line</option>
+        </select>
+        <select id="messages-age" aria-label="Sent when">
+          <option value="">The whole week</option>
+          <option value="24" selected>The last 24 hours</option>
+          <option value="1">The last hour</option>
+        </select>
+      </div>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Sent</th><th>To</th><th>By</th><th>Message</th><th></th></tr></thead>
+          <tbody id="messages"><tr><td colspan="5" class="muted">Loading…</td></tr></tbody>
+        </table>
+      </div>
+      <p class="muted" id="messages-note" style="margin:10px 0 0"></p>
     </section>
 
     <section class="wide">
@@ -364,6 +396,95 @@ async function loadActivity() {
   } catch (e) { /* keep what was there */ }
 }
 
+// --- sent messages: the last week of them, to edit or delete ---------------
+
+const VIA = {
+  "feed": ["feed", "feed"], "api": ["request", "request"], "signal-cli-rest-api": ["request (Home Assistant)", "request"],
+  "gui": ["panel", "hand"], "cli": ["command line", "hand"],
+};
+let messages = [];
+let messagesInfo = {days: 7, change_hours: 24};
+let editing = null;       // index into `messages` of the row with its text box open
+let changing = false;     // an edit or a delete is on its way
+
+async function loadMessages() {
+  if (editing !== null || changing) return;   // not under someone's typing
+  try {
+    const data = await api("api/messages");
+    if (editing !== null || changing) return;
+    messages = data.messages; messagesInfo = data;
+  } catch (e) {
+    $("messages").innerHTML = `<tr><td colspan="5" class="bad">${esc(e.message)}</td></tr>`;
+    return;
+  }
+  const select = $("messages-to"), chosen = select.value;
+  const seen = new Map(messages.map(m => [m.to, m.to_name]));
+  select.innerHTML = `<option value="">Every group and number</option>`
+    + [...seen].sort((a, b) => a[1].localeCompare(b[1])).map(([to, name]) => `<option value="${esc(to)}">${esc(name)}</option>`).join("");
+  select.value = seen.has(chosen) ? chosen : "";
+  renderMessages();
+}
+
+function renderMessages(problem) {
+  const to = $("messages-to").value, via = $("messages-via").value, hours = Number($("messages-age").value);
+  const since = hours ? Date.now() - hours * 3600 * 1000 : 0;
+  const shown = messages.map((m, i) => [m, i]).filter(([m]) => (!to || m.to === to) && (!via || (VIA[m.via] || [])[1] === via)
+    && new Date(m.when).getTime() >= since);
+  $("messages-note").innerHTML = problem ? `<span class="bad">${esc(problem)}</span>`
+    : `The last ${messagesInfo.days} days. Signal changes a message for ${messagesInfo.change_hours} hours after it was sent; `
+      + `an edit shows as edited, and carries text only — expect a picture or a link's card to go with the old text.`;
+  if (!shown.length) {
+    $("messages").innerHTML = `<tr><td colspan="5" class="muted">${messages.length ? "None of them match." : `Nothing was sent in the last ${messagesInfo.days} days.`}</td></tr>`;
+    return;
+  }
+  $("messages").innerHTML = shown.map(([m, i]) => {
+    const pills = [
+      m.deleted ? `<span class="pill bad" title="${esc(when(m.deleted))}">deleted</span>` : "",
+      m.edited ? `<span class="pill warn" title="${esc(when(m.edited))}">edited</span>` : "",
+      m.preview ? `<span class="pill muted">card</span>` : "",
+      m.voice_note ? `<span class="pill muted">voice note</span>` : m.attachments ? `<span class="pill muted">${m.attachments} file${m.attachments > 1 ? "s" : ""}</span>` : "",
+      m.tag ? `<span class="pill muted" title="the tag it was sent with">${esc(m.tag)}</span>` : "",
+    ].join("");
+    const why = m.deleted ? "Already deleted" : !m.id ? "signal-cli gave no timestamp for this message" : `Signal only changes a message for ${messagesInfo.change_hours} hours`;
+    const off = m.can_change && !changing ? "" : ` disabled title="${esc(m.can_change ? "" : why)}"`;
+    const body = editing === i
+      ? `<textarea id="edit-text">${esc(m.text)}</textarea>
+         <div class="actions" style="margin-top:6px"><button class="primary small" data-act="save" data-i="${i}">Save</button><button class="small" data-act="cancel">Cancel</button></div>`
+      : `<div class="body">${esc(m.text) || `<span class="muted">(no text)</span>`}</div>${pills}`;
+    const acts = editing === i ? "" : `<button class="small" data-act="edit" data-i="${i}"${off}>Edit</button> <button class="small" data-act="delete" data-i="${i}"${off}>Delete</button>`;
+    return `<tr class="${m.deleted ? "gone" : ""}"><td class="when">${esc(when(m.when))}</td><td>${esc(m.to_name)}</td>`
+      + `<td>${esc((VIA[m.via] || [m.via || "—"])[0])}</td><td>${body}</td><td class="acts">${acts}</td></tr>`;
+  }).join("");
+  if (editing !== null && $("edit-text")) $("edit-text").focus();
+}
+
+async function changeMessage(path, m, body) {
+  changing = true; renderMessages();
+  let problem;
+  try {
+    const done = await api(path, {method: "POST", body: {id: m.id, to: m.to, ...body}});
+    messages[messages.indexOf(m)] = done.message;
+    editing = null;
+  } catch (e) { problem = e.message; }
+  changing = false;
+  renderMessages(problem);
+  loadActivity();
+}
+
+$("messages").addEventListener("click", (event) => {
+  const button = event.target.closest("button[data-act]");
+  if (!button || button.disabled) return;
+  const act = button.dataset.act, m = messages[Number(button.dataset.i)];
+  if (act === "edit") { editing = Number(button.dataset.i); renderMessages(); }
+  else if (act === "cancel") { editing = null; renderMessages(); }
+  else if (act === "save") changeMessage("api/edit", m, {message: $("edit-text").value});
+  else if (act === "delete" && confirm(`Delete this message for everyone in ${m.to_name}?\n\n${m.text.slice(0, 200)}`)) changeMessage("api/delete", m, {});
+});
+$("messages-to").addEventListener("change", () => { editing = null; renderMessages(); });
+$("messages-via").addEventListener("change", () => { editing = null; renderMessages(); });
+$("messages-age").addEventListener("change", () => { editing = null; renderMessages(); });
+$("messages-refresh").addEventListener("click", loadMessages);
+
 async function loadLog() {
   try { const {log} = await api("api/log"); $("log").textContent = log || "The log is empty."; $("log").scrollTop = $("log").scrollHeight; }
   catch (e) { $("log").textContent = e.message; }
@@ -387,7 +508,7 @@ async function watchJob(id) {
     await new Promise(r => setTimeout(r, 1500));
   }
   currentJob = null; setRunning(false);
-  loadFeeds(); loadActivity(); loadLog(); loadStatus();
+  loadFeeds(); loadActivity(); loadLog(); loadStatus(); loadMessages();
 }
 
 document.querySelectorAll("[data-run]").forEach(button => button.addEventListener("click", async () => {
@@ -413,7 +534,7 @@ $("send-form").addEventListener("submit", async (event) => {
     await api("api/send", {method: "POST", body: {to, message}});
     $("send-result").innerHTML = `<span class="ok">Sent.</span>`;
     $("send-text").value = "";
-    loadActivity();
+    loadActivity(); loadMessages();
   } catch (e) { $("send-result").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
 });
 
@@ -457,8 +578,8 @@ $("verify-btn").addEventListener("click", verify);
 $("feeds-refresh").addEventListener("click", () => loadFeeds(true));
 $("log-refresh").addEventListener("click", loadLog);
 
-loadStatus(); loadFeeds(); loadGroups(); loadActivity(); loadLog();
-setInterval(() => { loadStatus(); loadActivity(); }, 10000);
+loadStatus(); loadFeeds(); loadGroups(); loadActivity(); loadLog(); loadMessages();
+setInterval(() => { loadStatus(); loadActivity(); loadMessages(); }, 10000);
 </script>
 </body>
 </html>

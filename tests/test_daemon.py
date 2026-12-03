@@ -631,3 +631,51 @@ def test_a_name_with_emoji_goes_through_the_daemon(monkeypatch):
     assert asked == [("updateProfile", {"givenName": "📻 Radio"})]
     with pytest.raises(ValueError):
         signal_cli.set_profile_name("+31600000000", "  ")
+
+
+# --- editing and deleting through the daemon -------------------------------
+
+
+def test_a_send_through_the_daemon_returns_its_timestamp(monkeypatch, have_binary):
+    fake = FakeRpc(result={"timestamp": 1733222000123, "results": []})
+    monkeypatch.setattr(signal_cli, "_daemon", fake)
+
+    assert send_msg("hello", recipient="group:G=", account="+31600000000") == 1733222000123
+    assert signal_cli.sent.recent()[0]["timestamp"] == 1733222000123
+
+
+def test_an_edit_through_the_daemon_names_the_message(monkeypatch, have_binary):
+    fake = FakeRpc(result={"timestamp": 2000, "results": []})
+    monkeypatch.setattr(signal_cli, "_daemon", fake)
+    signal_cli.sent.record(timestamp=1000, recipient="group:G=", text="runing")
+
+    signal_cli.edit_msg("running", "group:G=", 1000, account="+31600000000")
+
+    assert fake.calls == [("send", {"message": "running", "editTimestamp": 1000, "groupId": "G="})]
+    entry, = signal_cli.sent.recent()
+    assert (entry["timestamp"], entry["text"]) == (1000, "running")
+
+
+def test_a_delete_through_the_daemon(running):
+    signal_cli.sent.record(timestamp=1000, recipient="+31611111111", text="oops")
+
+    signal_cli.delete_msg("+31611111111", 1000, account="+31600000000")
+
+    assert running.calls == [("remoteDelete", {"targetTimestamp": 1000, "recipient": ["+31611111111"]})]
+    assert signal_cli.sent.find(timestamp=1000)["deleted"]
+
+
+def test_a_delete_falls_back_when_the_daemon_has_died(monkeypatch, have_binary):
+    dead = DeadRpc()
+    monkeypatch.setattr(signal_cli, "_daemon", dead)
+    captured = []
+
+    def fake_run(argv, **kwargs):
+        captured.append(argv)
+        return type("R", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+    monkeypatch.setattr(signal_cli.subprocess, "run", fake_run)
+
+    signal_cli.delete_msg("group:G=", 1000, account="+31600000000")
+
+    assert dead.stopped and captured[0][3:] == ["remoteDelete", "-t", "1000", "-g", "G="]

@@ -16,6 +16,7 @@ from rssignal import (
     library,
     pending,
     run,
+    sent,
     signal_cli,
 )
 from rssignal.errorlog import DEFAULT_LOG_PATH
@@ -65,6 +66,9 @@ def clean_cache(tmp_path, monkeypatch):
     # suite that wrote to the real one could suppress a real preview card. Said
     # outright rather than inherited.
     monkeypatch.setenv(pending.PENDING_ENV, str(tmp_path / "pending.json"))
+    # Every send is noted in :mod:`rssignal.sent`, and a test's must not show up
+    # in the real panel's list of messages.
+    monkeypatch.setenv(sent.SENT_ENV, str(tmp_path / "sent.json"))
     cache.clear()
     yield
     cache.clear()
