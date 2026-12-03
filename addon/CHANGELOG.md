@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.2
+
+- Implement message edit limit of ten edits and update documentation
+
 ## 0.11.1
 
 - Edit and delete sent messages, from the panel or over the API
