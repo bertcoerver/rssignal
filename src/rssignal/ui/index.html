@@ -403,7 +403,7 @@ const VIA = {
   "gui": ["panel", "hand"], "cli": ["command line", "hand"],
 };
 let messages = [];
-let messagesInfo = {days: 7, change_hours: 24};
+let messagesInfo = {days: 7, change_hours: 24, max_edits: 10};
 let editing = null;       // index into `messages` of the row with its text box open
 let changing = false;     // an edit or a delete is on its way
 
@@ -431,7 +431,7 @@ function renderMessages(problem) {
   const shown = messages.map((m, i) => [m, i]).filter(([m]) => (!to || m.to === to) && (!via || (VIA[m.via] || [])[1] === via)
     && new Date(m.when).getTime() >= since);
   $("messages-note").innerHTML = problem ? `<span class="bad">${esc(problem)}</span>`
-    : `The last ${messagesInfo.days} days. Signal changes a message for ${messagesInfo.change_hours} hours after it was sent; `
+    : `Kept for ${messagesInfo.days} days. Signal changes a message for ${messagesInfo.change_hours} hours after it was sent, and edits one ${messagesInfo.max_edits} times at most; `
       + `an edit shows as edited, and carries text only — expect a picture or a link's card to go with the old text.`;
   if (!shown.length) {
     $("messages").innerHTML = `<tr><td colspan="5" class="muted">${messages.length ? "None of them match." : `Nothing was sent in the last ${messagesInfo.days} days.`}</td></tr>`;
@@ -440,18 +440,19 @@ function renderMessages(problem) {
   $("messages").innerHTML = shown.map(([m, i]) => {
     const pills = [
       m.deleted ? `<span class="pill bad" title="${esc(when(m.deleted))}">deleted</span>` : "",
-      m.edited ? `<span class="pill warn" title="${esc(when(m.edited))}">edited</span>` : "",
+      m.edited ? `<span class="pill warn" title="last on ${esc(when(m.edited))}; ${m.edits_left} more possible">edited ${m.edits}/${messagesInfo.max_edits}</span>` : "",
       m.preview ? `<span class="pill muted">card</span>` : "",
       m.voice_note ? `<span class="pill muted">voice note</span>` : m.attachments ? `<span class="pill muted">${m.attachments} file${m.attachments > 1 ? "s" : ""}</span>` : "",
       m.tag ? `<span class="pill muted" title="the tag it was sent with">${esc(m.tag)}</span>` : "",
     ].join("");
     const why = m.deleted ? "Already deleted" : !m.id ? "signal-cli gave no timestamp for this message" : `Signal only changes a message for ${messagesInfo.change_hours} hours`;
     const off = m.can_change && !changing ? "" : ` disabled title="${esc(m.can_change ? "" : why)}"`;
+    const editOff = m.can_change && !m.can_edit ? ` disabled title="Edited ${m.edits} times, which is as often as Signal edits one message"` : off;
     const body = editing === i
       ? `<textarea id="edit-text">${esc(m.text)}</textarea>
          <div class="actions" style="margin-top:6px"><button class="primary small" data-act="save" data-i="${i}">Save</button><button class="small" data-act="cancel">Cancel</button></div>`
       : `<div class="body">${esc(m.text) || `<span class="muted">(no text)</span>`}</div>${pills}`;
-    const acts = editing === i ? "" : `<button class="small" data-act="edit" data-i="${i}"${off}>Edit</button> <button class="small" data-act="delete" data-i="${i}"${off}>Delete</button>`;
+    const acts = editing === i ? "" : `<button class="small" data-act="edit" data-i="${i}"${editOff}>Edit</button> <button class="small" data-act="delete" data-i="${i}"${off}>Delete</button>`;
     return `<tr class="${m.deleted ? "gone" : ""}"><td class="when">${esc(when(m.when))}</td><td>${esc(m.to_name)}</td>`
       + `<td>${esc((VIA[m.via] || [m.via || "—"])[0])}</td><td>${body}</td><td class="acts">${acts}</td></tr>`;
   }).join("");

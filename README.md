@@ -241,6 +241,10 @@ What Signal allows is narrower than the list:
 - **A day.** Signal's apps ignore an edit or a delete of a message older than
   about 24 hours, without saying so. rssignal refuses instead of pretending,
   and the buttons go grey.
+- **Ten edits.** Signal's apps stop editing a message after ten edits.
+  rssignal counts them per message — the list shows `edited 3/10` — and refuses
+  the eleventh; deleting still works. `GET /api/messages` gives `edits` and
+  `edits_left`.
 - **An edit is text only.** It replaces the whole message, so one that carried
   a file or a link preview card should be expected to lose it. The message is
   marked as edited, and its earlier text stays readable to anyone who taps it.

@@ -45,6 +45,13 @@ KEEP_DAYS = 7
 # sees, so rssignal refuses instead.
 CHANGE_WINDOW = 24 * 60 * 60
 
+# How often one message can be edited. Signal's apps stop offering "Edit" on a
+# message that has been edited this many times; what an app receiving an
+# eleventh edit does with it is not something to find out on somebody's phone.
+# The count is kept per message (``edits``), so it is only as good as this
+# record: an edit made around rssignal is not counted.
+MAX_EDITS = 10
+
 _lock = threading.Lock()
 
 
@@ -130,6 +137,11 @@ def changeable(entry: dict) -> bool:
         and not entry.get("deleted")
         and time.time() - entry["at"] < CHANGE_WINDOW
     )
+
+
+def edits_left(entry: dict) -> int:
+    """How many more times ``entry`` can be edited: see :data:`MAX_EDITS`."""
+    return max(0, MAX_EDITS - int(entry.get("edits") or 0))
 
 
 def mark_edited(timestamp: int, recipient: str, text: str) -> None:

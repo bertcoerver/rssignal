@@ -265,7 +265,8 @@ boxes above it narrow the list to one group or number, to what sent the
 message — a request to the send API (Home Assistant, a `rest_command`), a feed,
 or a person — and to the last 24 hours or the last hour. **Edit** rewrites a message's text and **Delete** removes it for
 everyone — for a day after it was sent, which is as long as Signal's apps go
-along with either; after that the buttons are grey. An edit carries text only,
+along with either; after that the buttons are grey. A message can be edited
+ten times, and the list keeps count. An edit carries text only,
 so expect a picture or a link's card to go with the old text.
 
 It is reached through Home Assistant's ingress, so it is behind your Home
@@ -373,7 +374,11 @@ with an `id` per message, which both calls take as `{"id": ...}` instead, and
 Messenger integration carry no tag: change those from the panel.
 
 Signal's apps ignore an edit or a delete of a message older than about a day,
-so rssignal answers `400` for one rather than report a change nobody sees. An
+so rssignal answers `400` for one rather than report a change nobody sees. It
+answers the same for an eleventh edit of one message: ten is as often as Signal
+edits one, and an automation that rewrites a message more often than that
+should delete it and send a new one (the answer to each edit has `edits_left`).
+An
 edit replaces the text and marks the message as edited; it carries no
 attachment.
 

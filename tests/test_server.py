@@ -651,3 +651,23 @@ def test_changing_messages_needs_what_sending_needs(running, changes):
 
     assert _call(base, "/api/messages", headers=headers)[1]["messages"][0]["via"] == "api"
     assert _call(base, "/api/delete", {"id": sent_id}, headers)[0] == 200
+
+
+def test_a_message_can_be_edited_ten_times_and_then_only_deleted(running, changes):
+    start, _ = running
+    base, _ = start()
+    sent_id = _call(base, "/api/send", {"message": "0%", "to": "Laundry", "tag": "washer"})[1]["messages"][0]["id"]
+
+    for count in range(1, 11):
+        status, reply = _call(base, "/api/edit", {"tag": "washer", "message": f"{count * 10}%"})
+        assert status == 200
+        assert (reply["message"]["edits"], reply["message"]["edits_left"]) == (count, 10 - count)
+    assert reply["message"]["can_edit"] is False and reply["message"]["can_change"] is True
+
+    status, reply = _call(base, "/api/edit", {"id": sent_id, "message": "done"})
+    assert status == 400 and "edited 10 times" in reply["error"]
+    assert len(changes) == 10
+    listed = _call(base, "/api/messages")[1]
+    assert listed["max_edits"] == 10 and listed["messages"][0]["text"] == "100%"
+
+    assert _call(base, "/api/delete", {"id": sent_id})[0] == 200

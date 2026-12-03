@@ -762,7 +762,11 @@ class Service:
             "voice_note": entry["voice_note"],
             "edited": _iso(entry["edited"]) if entry["edited"] else None,
             "deleted": _iso(entry["deleted"]) if entry["deleted"] else None,
+            "edits": entry["edits"],
+            "edits_left": sent.edits_left(entry),
             "can_change": sent.changeable(entry),
+            # Deleting has no count to run out of; editing does.
+            "can_edit": sent.changeable(entry) and sent.edits_left(entry) > 0,
             "change_until": _iso(entry["at"] + sent.CHANGE_WINDOW),
         }
 
@@ -795,6 +799,11 @@ class Service:
         if not (message or "").strip():
             raise SendRefused("An edited message can't be empty — delete it instead.")
         entry = self._sent_message(id, tag, to)
+        if not sent.edits_left(entry):
+            raise SendRefused(
+                f"That message has been edited {sent.MAX_EDITS} times, which is as often as "
+                "Signal edits one message. It can still be deleted, and sent anew."
+            )
         self.ensure_daemon()
         try:
             text = signal_cli.edit_msg(message, entry["recipient"], entry["timestamp"], timeout=SEND_TIMEOUT)
@@ -1089,7 +1098,7 @@ class Handler(BaseHTTPRequestHandler):
                     except SendRefused as exc:
                         self._json(HTTPStatus.BAD_REQUEST, {"error": str(exc)})
                         return
-                    self._json(HTTPStatus.OK, {"messages": found, "days": sent.KEEP_DAYS, "change_hours": sent.CHANGE_WINDOW // 3600})
+                    self._json(HTTPStatus.OK, {"messages": found, "days": sent.KEEP_DAYS, "change_hours": sent.CHANGE_WINDOW // 3600, "max_edits": sent.MAX_EDITS})
                 return
             if not self._gui_ok():
                 return
