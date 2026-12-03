@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.11.1
+
+- Edit and delete sent messages, from the panel or over the API
+
 ## 0.11.0
 
 - Send several feeds to one group, and name a feed's group and source explicitly
