@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.12.0
+
+- Pass a /command written in Signal on, for something to answer
+
 ## 0.11.2
 
 - Implement message edit limit of ten edits and update documentation
