@@ -233,6 +233,7 @@ sends to its groups and nowhere else.
 | `library` | `/media/fetchit` | The library the fetchit add-on fills. |
 | `api_allow` | `172.30.32.1` | Addresses that may send through rssignal: Home Assistant itself. |
 | `api_token` | (none) | A bearer token that lets anything else on Home Assistant's network send. |
+| `commands` | `false` | Pass a `/word` written in Signal on to Home Assistant as an event. See "Commands from Signal". |
 | `log_level` | `info` | Add-on log verbosity. |
 
 ### About the schedule
@@ -410,6 +411,53 @@ A run starts if any of them is a feed rssignal sends from — matched on
 ignored. If a run is already going, one more follows it, since the one under
 way may have read the library before the new items landed. The schedule keeps
 working as before, as the safety net.
+
+## Commands from Signal
+
+Turn on `commands` and rssignal listens as well as sends: when a message the
+account receives contains a word that starts with a slash — `/garbage` — it
+fires the event `rssignal_command` in Home Assistant. An automation that
+triggers on it can do anything, including answer:
+
+```yaml
+- alias: Answer /ping
+  triggers:
+    - trigger: event
+      event_type: rssignal_command
+      event_data:
+        command: ping
+  actions:
+    - action: rest_command.signal        # the rest_command from above
+      data:
+        to: "{{ trigger.event.data.to }}"
+        message: "pong, {{ trigger.event.data.from_name }}"
+```
+
+The event's data:
+
+| | |
+|---|---|
+| `command` | the word, without its slash, in lower case |
+| `text` | the whole message |
+| `from`, `from_name` | who wrote it: their number and their Signal name |
+| `to` | where an answer goes: `group:<id>` of the group it was written in, or the number of a one-to-one chat |
+| `group` | that group's name, if signal-cli gave one |
+| `timestamp` | Signal's name for the message |
+
+A message with two commands fires two events. The command may stand anywhere
+in the message, but as a word of its own: `and/or` and a URL are not commands.
+
+Messages without a command are not looked at and go nowhere, and that matters
+most on an account linked to your own phone, which sees every conversation you
+have. On such an account your own messages count: write `/garbage` on your
+phone and the event fires. An edited message does not fire again.
+
+rssignal attaches no meaning to a command and does not check who gave it:
+anyone in a group with the account can fire the event, so an automation that
+does more than answer should look at `from`. The answer can only go where
+rssignal may send anyway (see "Where rssignal can send").
+
+Each command shows in the panel's activity, with whether Home Assistant took it.
 
 ## Watching what was sent
 

@@ -31,6 +31,10 @@ What it serves, on one port:
     The parts of `signal-cli-rest-api <https://github.com/bbernhard/signal-cli-rest-api>`_
     that Home Assistant's own **Signal Messenger** integration uses, so it works
     unchanged with this as its ``url``.
+Commands
+    Not something it serves, but something it does while serving: with
+    ``RSSIGNAL_COMMAND_URL`` set, a ``/word`` somebody writes in Signal is
+    posted there. See :mod:`rssignal.incoming`.
 ``/api/fetched``
     ``{"feeds": ["Bureau Buitenland", ...]}``: fetchit's word that it has just
     downloaded something for these feeds. If any of them is a feed rssignal
@@ -67,7 +71,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from importlib import resources
 from urllib.parse import parse_qs, urlsplit
 
-from . import __version__, sent, signal_cli
+from . import __version__, incoming, sent, signal_cli
 from .config import ConfigError, get_config, get_members
 from .errorlog import log_exception, log_line, log_path
 from .feeds import (
@@ -109,6 +113,9 @@ GROUPS_TTL = 60
 # What a request body may be, attachments and all. Home Assistant caps what it
 # downloads for an attachment at 50 MiB; base64 adds a third.
 MAX_BODY = 80 * 1024 * 1024
+
+# How often to check that the daemon is still there to hear a command.
+LISTEN_CHECK = 60
 
 # How long a notification may wait for its message to go out.
 SEND_TIMEOUT = 120
@@ -372,12 +379,19 @@ class Service:
         self._stdout, self._stderr = _Router(sys.stdout), _Router(sys.stderr)
         sys.stdout, sys.stderr = self._stdout, self._stderr
         self.ensure_daemon()
+        if incoming.url():
+            signal_cli.on_receive = self._received
+            self._listener = threading.Thread(target=self._listen_loop, daemon=True, name="rssignal-listen")
+            self._listener.start()
+            log_line("serve: listening for /commands")
         if self.schedule:
             self._scheduler = threading.Thread(target=self._schedule_loop, daemon=True, name="rssignal-schedule")
             self._scheduler.start()
 
     def stop(self) -> None:
         self._stop.set()
+        if signal_cli.on_receive == self._received:
+            signal_cli.on_receive = None
         daemon = signal_cli._daemon
         signal_cli._daemon = None
         if daemon is not None:
@@ -415,6 +429,33 @@ class Service:
                 return False
             signal_cli._daemon = started
             return True
+
+    # commands: see :mod:`rssignal.incoming`
+
+    def _listen_loop(self) -> None:
+        """Keep the daemon up while nothing else is asking for it.
+
+        Everything else here starts a dead daemon again when it next has
+        something to send, which is soon enough for sending. Hearing a command
+        is different: nothing announces it, so a daemon that died would stay
+        dead, and deaf, until the next scheduled run.
+        """
+        while not self._stop.wait(LISTEN_CHECK):
+            self.ensure_daemon()
+
+    def _received(self, params) -> None:
+        daemon = signal_cli._daemon
+        incoming.handle(params, account=daemon.account if daemon is not None else "", note=self._command_noted)
+
+    def _command_noted(self, command: str, message: dict, status: int | None, error: str) -> None:
+        who = message["from_name"] or message["from"] or "someone"
+        where = message["group"] or ("a group" if message["to"].startswith(GROUP_PREFIX) else "a chat")
+        ok = status is not None and 200 <= status < 300
+        text = f"/{command} from {who} in {where}"
+        if not ok:
+            text += f": not passed on ({error or f'HTTP {status}'})"
+            log_line(f"serve: command {text}")
+        self.note("command", text, ok=ok)
 
     def accounts(self, *, refresh: bool = False) -> list[str]:
         """The linked accounts, asked of signal-cli at most once a minute.
@@ -621,6 +662,7 @@ class Service:
             "running": busy.view() if busy else None,
             "hostname": socket.gethostname(),
             "api_token": bool(self.api_token),
+            "commands": bool(incoming.url()),
             "link": dict(self._link),
             "captcha_url": signal_cli.CAPTCHA_URL,
             "members": members,

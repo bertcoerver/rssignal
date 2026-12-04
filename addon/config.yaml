@@ -45,6 +45,11 @@ map:
   #    only for the linking QR code; rssignal never writes to the library.
   - media:rw
 
+# For `commands` below: passing a /word somebody wrote in Signal on to Home
+# Assistant means firing an event there, which goes through Home Assistant's
+# API. Not used for anything else, and not at all while `commands` is off.
+homeassistant_api: true
+
 options:
   account: ""
   members: []
@@ -58,6 +63,7 @@ options:
   api_allow:
     - 172.30.32.1
   api_token: ""
+  commands: false
   log_level: info
 
 schema:
@@ -93,4 +99,8 @@ schema:
   # A bearer token that lets anything on Home Assistant's network send, for
   # rest_command or another add-on. Empty: only the addresses above.
   api_token: password?
+  # Fire a `rssignal_command` event in Home Assistant when a message the account
+  # receives contains a /word, for an automation to answer. Off: nothing that
+  # arrives is looked at. On: nothing but those messages leaves the add-on.
+  commands: bool?
   log_level: list(trace|debug|info|warning|error|fatal)

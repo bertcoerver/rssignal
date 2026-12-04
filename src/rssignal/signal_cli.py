@@ -450,6 +450,13 @@ def _bad_recipient(recipient: str) -> str:
     )
 
 
+# Called with the ``params`` of every ``receive`` notification a daemon reports:
+# a message the account got, a receipt, a sync from its other devices. ``None``
+# (the default) drops them. Runs on the thread that reads signal-cli's answers,
+# so it must be quick and must not call back into the daemon.
+on_receive = None
+
+
 class _JsonRpc:
     """One ``signal-cli jsonRpc`` process, taking commands on its stdin.
 
@@ -462,8 +469,9 @@ class _JsonRpc:
     be interleaved with *notifications* — jsonRpc mode receives incoming messages
     on its own and reports them the same way — so a reader thread sorts them by
     the ``id`` a reply carries and a notification hasn't, and hands each answer to
-    whoever is waiting for it. Incoming messages themselves are dropped: rssignal
-    publishes to Signal and reads nothing back.
+    whoever is waiting for it. Incoming messages themselves are dropped, unless
+    :data:`on_receive` wants them: rssignal publishes to Signal and, commands
+    aside (:mod:`rssignal.incoming`), reads nothing back.
 
     Started in single-account mode (``-a ACCOUNT``), which is why no request here
     passes an ``account`` param — in that mode signal-cli rejects one.
@@ -507,7 +515,14 @@ class _JsonRpc:
                 continue
             key = message.get("id")
             if key is None:
-                # A notification — an incoming Signal message. Not ours.
+                # A notification — an incoming Signal message. Dropped, unless
+                # someone asked to see them: see :data:`on_receive`.
+                hook = on_receive
+                if hook is not None and message.get("method") == "receive":
+                    try:
+                        hook(message.get("params"))
+                    except Exception:  # noqa: BLE001 - never the reader's problem
+                        pass
                 continue
             with self._lock:
                 self._pending[str(key)] = message

@@ -251,6 +251,25 @@ What Signal allows is narrower than the list:
 - **Deleting a feed's message does not send it again**, and does not move the
   feed's watermark: the item still counts as sent.
 
+### Commands: reacting to what is written in Signal
+
+With `RSSIGNAL_COMMAND_URL` set, `rssignal serve` also listens. A message the
+account receives that contains a word starting with a slash is posted to that
+URL as JSON, once per command:
+
+```json
+{"command": "garbage", "text": "/garbage please", "from": "+31600000000",
+ "from_name": "Bert", "to": "group:AbC…=", "group": "Home",
+ "timestamp": 1733222000000}
+```
+
+`to` is where an answer belongs, as `/api/send` takes it. `{command}` in the URL
+is replaced by the command, for a receiver that wants an address per command,
+and `RSSIGNAL_COMMAND_TOKEN` is sent as a bearer token. Messages without a
+command are dropped unread; so are edits. On a linked account, what you write
+yourself on your phone counts. The Home Assistant add-on turns this into an
+event: see its documentation.
+
 ## Feeds
 
 Describe the feeds to send in a JSON config (git-ignored):

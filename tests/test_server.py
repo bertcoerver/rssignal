@@ -671,3 +671,41 @@ def test_a_message_can_be_edited_ten_times_and_then_only_deleted(running, change
     assert listed["max_edits"] == 10 and listed["messages"][0]["text"] == "100%"
 
     assert _call(base, "/api/delete", {"id": sent_id})[0] == 200
+
+
+def test_a_command_from_signal_shows_in_the_activity(running, monkeypatch):
+    posted = []
+    monkeypatch.setenv(server.incoming.URL_ENV, "http://example.invalid/hook")
+    monkeypatch.setattr(server.incoming, "post", lambda command, message: posted.append(command) or 200)
+    start, _ = running
+    base, service = start()
+    assert server.signal_cli.on_receive == service._received
+    assert _call(base, "/api/status")[1]["commands"] is True
+
+    service._received({
+        "envelope": {
+            "sourceNumber": "+31611111111",
+            "sourceName": "Anna",
+            "dataMessage": {"timestamp": 1, "message": "/garbage", "groupInfo": {"groupId": "AbC=", "groupName": "Home"}},
+        }
+    })
+
+    for _ in range(100):
+        if service.activity:
+            break
+        time.sleep(0.02)
+    assert posted == ["garbage"]
+    assert service.activity[0]["kind"] == "command"
+    assert service.activity[0]["text"] == "/garbage from Anna in Home"
+    assert service.activity[0]["ok"] is True
+
+    service.stop()
+    assert server.signal_cli.on_receive is None
+
+
+def test_without_a_command_url_nothing_listens(running, monkeypatch):
+    monkeypatch.delenv(server.incoming.URL_ENV, raising=False)
+    start, _ = running
+    base, _service = start()
+    assert server.signal_cli.on_receive is None
+    assert _call(base, "/api/status")[1]["commands"] is False

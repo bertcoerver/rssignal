@@ -77,6 +77,15 @@ RSSIGNAL_API_TOKEN="$(jq -r '.api_token // ""' /data/options.json)"
 export RSSIGNAL_SCHEDULE RSSIGNAL_API_FROM RSSIGNAL_API_TOKEN
 export RSSIGNAL_GUI_FROM="172.30.32.2"
 
+# Commands: a /word written in Signal becomes a `rssignal_command` event in Home
+# Assistant, fired through the Supervisor's door to Home Assistant's API with
+# the token the Supervisor gives every add-on. Unset, rssignal looks at nothing
+# it receives.
+if [ "$(jq -r '.commands // false' /data/options.json)" = "true" ]; then
+    export RSSIGNAL_COMMAND_URL="http://supervisor/core/api/events/rssignal_command"
+    export RSSIGNAL_COMMAND_TOKEN="${SUPERVISOR_TOKEN:-}"
+fi
+
 # feeds.json lives on the host at /addon_configs/<slug>/, so it can be edited
 # with the File Editor or over Samba without rebuilding anything.
 export RSSIGNAL_CONFIG="/config/feeds.json"
